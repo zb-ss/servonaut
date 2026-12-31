@@ -13,6 +13,7 @@ from e2e.journeys.vault.test_cli_vault import _approve_device_with_sas
 from e2e.journeys.vault.test_identity_approval import start_team
 from e2e.journeys.vault.test_identity_approval_tui import _status, _VaultHost
 from e2e.journeys.vault.test_native_import import _vault_config
+from tests.format2_position import SWITCHED_ON
 from servonaut.screens.vault import VaultScreen
 from servonaut.services.api_client import APIClient
 from servonaut.services.auth_service import AuthService
@@ -39,6 +40,9 @@ def _service_of(journey: Any, home: Any, monkeypatch: pytest.MonkeyPatch) -> Vau
 async def test_a_removed_computer_is_added_again_from_the_vault_screen(
     journey, fake_cloud, cli, servonaut_cmd, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    if SWITCHED_ON:
+        # The service knows the newer format before any app with it is released.
+        fake_cloud.vault.set_format2()
     cast = await start_team(journey, fake_cloud, cli, servonaut_cmd, invited={})
     devices = fake_cloud.vault._devices
     second = cast.home("s", signed_in=True)

@@ -11,6 +11,7 @@ import sys
 import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Iterator
 
 import pytest
 
@@ -587,6 +588,72 @@ def test_frozen_widget_probe_fails_if_a_lazy_module_was_omitted(monkeypatch):
     monkeypatch.setattr(widgets, "import_module", import_widget)
     with pytest.raises(selftest._SelftestFailure, match="textual-widget-import"):
         selftest.probe_textual_widgets()
+
+
+@pytest.fixture
+def remembered_usable() -> Iterator[None]:
+    """The library check has already said yes, and forgets what a test made it say.
+
+    It keeps its answer for the whole process: a primitive that a test breaks
+    would otherwise stay "not usable" for every later test.
+    """
+    from servonaut.services.vault import hybrid_kem
+
+    hybrid_kem._check.cache_clear()
+    assert hybrid_kem.is_usable()
+    yield
+    hybrid_kem._check.cache_clear()
+
+
+def test_the_vault_crypto_probe_is_silent_and_offline(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def blocked(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("the probe must not connect")
+
+    monkeypatch.setattr(socket, "create_connection", blocked)
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+
+    selftest.probe_vault_crypto()
+
+    assert capsys.readouterr() == ("", "")
+
+
+def _raise(*_args: object, **_kwargs: object) -> object:
+    raise RuntimeError("canary-value")
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "replacement"),
+    [
+        ("hybrid_kem", "is_usable", lambda: False),
+        ("crypto_v2", "wrap_item_key", _raise),
+        ("crypto_v2", "unwrap_item_key", lambda *_args, **_kwargs: b"other"),
+    ],
+)
+def test_every_broken_vault_primitive_fails_the_diagnostics_with_its_own_code(
+    remembered_usable: None, monkeypatch: pytest.MonkeyPatch, module: str, name: str, replacement: object
+) -> None:
+    monkeypatch.setattr(f"servonaut.services.vault.{module}.{name}", replacement)
+    for earlier in ("_require_metadata", "probe_textual_widgets", "_probe_sdks", "_probe_crypto"):
+        monkeypatch.setattr(selftest, earlier, lambda: None)
+
+    with pytest.raises(selftest._SelftestFailure, match="^diagnostic-crypto-vault$") as failure:
+        selftest._run_diagnostics()
+
+    assert failure.value.__suppress_context__
+
+
+def test_a_vault_primitive_module_left_out_of_the_build_fails_the_probe(
+    remembered_usable: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from servonaut.services.vault import hybrid_kem
+
+    monkeypatch.setitem(sys.modules, "cryptography.hazmat.primitives.asymmetric.mlkem", None)
+    monkeypatch.delattr("cryptography.hazmat.primitives.asymmetric.mlkem", raising=False)
+    hybrid_kem._check.cache_clear()
+    with pytest.raises(selftest._SelftestFailure, match="^diagnostic-crypto-vault$"):
+        selftest.probe_vault_crypto()
 
 
 @pytest.mark.parametrize(

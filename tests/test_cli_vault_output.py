@@ -9,6 +9,7 @@ import pytest
 
 from servonaut.cli import vault
 from servonaut.services.api_client import APIError, NotFoundError
+from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault.role_limits import refused_by_role
 
 _VAULT = "11111111-1111-1111-1111-111111111111"
@@ -181,6 +182,7 @@ def _team_vault(role: str, called: list[str]) -> type:
     class Service:
         close = MagicMock()
         key_change_due_ids = None
+        untold_key_changes = None
 
         async def list_vaults(self):
             return [{"vault_id": _VAULT, "my_role": role, "permissions": {
@@ -244,9 +246,10 @@ def test_an_owner_or_admin_reaches_the_service(capsys, role):
 ], ids=["member", "admin", "personal", "personal-owner", "newer-format", "update-asked-for"])
 def test_only_a_team_role_is_named_as_the_reason(vault, by_role):
     refused = {**vault, "permissions": {"rotate": False}}
+    released = Format2Switch(False)
 
-    assert refused_by_role(refused, "rotate") is by_role
-    assert refused_by_role({**vault, "permissions": {"rotate": True}}, "rotate") is False
+    assert refused_by_role(refused, "rotate", released) is by_role
+    assert refused_by_role({**vault, "permissions": {"rotate": True}}, "rotate", released) is False
 
 
 def test_a_member_can_still_approve_a_changed_identity(capsys):
@@ -256,3 +259,10 @@ def test_a_member_can_still_approve_a_changed_identity(capsys):
 
     assert called == ["process_grants"]
     assert "Only an owner or admin" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("opens_newer", [True, False], ids=["opens it", "needs an update"])
+def test_the_role_is_the_reason_in_a_newer_vault_this_version_opens(opens_newer):
+    vault = {"kind": "team", "my_role": "member", "format": 2, "permissions": {"rotate": False}}
+
+    assert refused_by_role(vault, "rotate", Format2Switch(opens_newer, usable=lambda: True)) is opens_newer

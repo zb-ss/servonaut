@@ -26,7 +26,10 @@ def log_blocked_rotation(vault_id: str | None) -> None:
     if vault_id in _LOGGED_BLOCKED_ROTATIONS:
         return
     _LOGGED_BLOCKED_ROTATIONS.add(vault_id)
-    logger.warning("Key rotation did not run for vault %s: an item in it could not be verified on this computer.", vault_id)
+    command = "" if vault_id is None else f"; run `servonaut vault rotate --vault {vault_id}`"
+    logger.warning(
+        "Key rotation did not run for vault %s: it needs somebody to answer a question or to fix something first%s.",
+        vault_id, command)
 
 
 # Vault ids already reported as waiting for an identity approval (T9: ids only).
@@ -43,7 +46,7 @@ def _is_canonical_uuid(value: Any) -> bool:
         return False
 
 
-def log_blocked_vault(vault_id: Any) -> None:
+def log_blocked_vault(vault_id: Any, *, unfinished: bool = False) -> None:
     """Log once per vault that it needs an identity approval; the text names no member, item or number."""
     # The id comes from an unverified response: only a canonical UUID is logged or remembered
     # by itself; anything else shares one fixed placeholder, so the set stays small.
@@ -51,6 +54,9 @@ def log_blocked_vault(vault_id: Any) -> None:
     if label in _LOGGED_BLOCKED_VAULTS:
         return
     _LOGGED_BLOCKED_VAULTS.add(label)
+    if unfinished:
+        logger.warning("Vault %s is not finished recovering.", label)
+        return
     logger.warning("Vault %s cannot be opened on this computer until a vault identity is approved.", label)
 
 
@@ -147,12 +153,27 @@ async def poll_vault(
         await asyncio.sleep(service.poll_interval_seconds)
 
 
+async def check_own_keys(service: Any, *, after_command: bool = False) -> Any:
+    """The optional comparison of our published keys at a start; ``None`` if it could not run."""
+    check = getattr(service, "check_own_keys", None)
+    if check is None:
+        return None
+    try:
+        return await (check(after_command=True) if after_command else check())
+    except Exception as exc:  # never a reason for a start or a command to fail
+        logger.debug("Own vault keys were not checked: %s", type(exc).__name__)
+        return None
+
+
 async def run_relay_with_vault(listener, service=None) -> None:
     """Own polling cancellation and all agent leases for a relay lifetime."""
     polling = asyncio.create_task(poll_vault(service)) if service is not None else None
+    checking = asyncio.create_task(check_own_keys(service))
     try:
         await listener.run()
     finally:
+        checking.cancel()
+        await asyncio.gather(checking, return_exceptions=True)
         if polling is not None:
             polling.cancel()
             await asyncio.gather(polling, return_exceptions=True)

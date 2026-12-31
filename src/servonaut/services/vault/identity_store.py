@@ -226,6 +226,39 @@ class IdentityStore:
         """Whether durable custody is present without unlocking or modifying it."""
         return self._path.exists()
 
+    def stored_fingerprint(self) -> bytes | None:
+        """The fingerprint of the identity stored here, read without unlocking; ``None`` if unknown."""
+        try:
+            fingerprint = bytes.fromhex(str(_read_private_json(self._path)["fingerprint"]))
+        except (IdentityStoreError, OSError, KeyError, TypeError, ValueError):
+            return None
+        return fingerprint if len(fingerprint) == 32 else None
+
+    def stored_ids(self) -> tuple[Any, Any]:
+        """The identity and device the stored bundle names, read without unlocking."""
+        with state_lock(self._path):
+            return self._stored_ids() if self._path.exists() else (None, None)
+
+    def stored_device_id(self) -> str | None:
+        """The device the stored bundle is of; None without a bundle.  Raises if it cannot be read."""
+        if not self._path.exists():
+            return None
+        return self._stored_ids()[1]
+
+    def wipe_device(self, device_id: str) -> None:
+        """Delete the stored keys of *device_id*, and nothing if they are of another device."""
+        with state_lock(self._path):
+            if self._path.exists():
+                document = _read_private_json(self._path)
+                if self._stored_ids()[1] != device_id:
+                    return
+                user_id = document.get("user_id")
+                self._path.unlink()
+                if type(user_id) is int:
+                    _delete_keyring_value(user_id, device_id)
+        if self._identity is not None and self._identity.device.device_id == device_id:
+            self.wipe_memory()
+
     def stored_user_id(self) -> int | None:
         """The account the key file belongs to, read without unlocking; ``None`` when not known."""
         try:
@@ -344,6 +377,27 @@ class IdentityStore:
         with state_lock(self._path):
             self._refuse_other_account(identity.user_id)
             self._write(identity)
+
+    def save_confirmed_reset(self, replacement: LocalIdentity, *, device_active: bool) -> str:
+        """Persist the keys of a confirmed reset, never over newer ones; says what was done.
+
+        ``kept``: another process of this computer, or a recovery, stored this
+        identity with another device meanwhile.  ``device_gone``: the reset's
+        device is no longer active.  ``saved`` otherwise.
+        """
+        with state_lock(self._path):
+            if self._path.exists():
+                try:
+                    identity_id, device_id = self._stored_ids()
+                except IdentityStoreError:
+                    identity_id = device_id = None  # unreadable: nobody's custody
+                if identity_id == replacement.identity_id and device_id != replacement.device.device_id:
+                    return "kept"
+            if not device_active:
+                return "device_gone"
+            self._refuse_other_account(replacement.user_id)
+            self._write(replacement)
+        return "saved"
 
     def save_new(self, identity: LocalIdentity) -> None:
         """Persist the identity of a first set-up, never over a stored one."""

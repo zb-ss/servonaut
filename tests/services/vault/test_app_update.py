@@ -1,4 +1,4 @@
-"""A vault in the newer format, met by this app, asks for an update and nothing else."""
+"""A vault in a newer format, met by an app that does not open it, asks for an update and nothing else."""
 from __future__ import annotations
 
 from typing import Any
@@ -7,11 +7,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from servonaut.screens._vault_blocked import blocked_sentence
+from servonaut.services import format2_switch
 from servonaut.services.api_client import VaultFormatRequiredError
 from servonaut.services.client_identity import get_client_identity
 from servonaut.services.memory.custody_errors import custody_code_message
 from servonaut.services.memory.headless_shared import LockReason, locked_hint, upload_locked_text
-from servonaut.services.vault import app_update, onboarding
+from servonaut.services.vault import app_update, hybrid_kem, onboarding, start_over
 from servonaut.services.vault.app_keys import AppKeyItems, PersonalVaultNeedsUpdate
 from servonaut.services.vault.display import grant_summary
 from servonaut.services.vault.errors import (
@@ -21,7 +22,11 @@ from servonaut.services.vault.errors import (
     vault_format_message,
 )
 from servonaut.services.vault.team_vault_client import require_readable
+from tests.format2_position import only_off
 
+pytestmark = only_off("the app under test is the one without the newer format")
+
+_CONFIRMED = {"remote": {"identity": {"trust_status": "confirmed"}}, "local_identity": "fp"}
 _PERSONAL = "Your personal vault uses the new vault format. Update Servonaut on this computer to open it."
 _TEAM = 'The team vault "Platform" uses the new vault format. Update Servonaut on this computer to open it.'
 
@@ -32,6 +37,7 @@ def _reduced(kind: str, role: str = "owner", grant: str = "placeholder") -> dict
         "vault_id": f"v-{kind}", "kind": kind, "name": "Platform", "format": 2,
         "my_role": role if grant == "placeholder" else "viewer",
         "my_grant": {"version": 1, "update_required": True} if grant == "placeholder" else None,
+        "capabilities": ["discard_vault"],
     }
 
 
@@ -41,11 +47,13 @@ def _reduced(kind: str, role: str = "owner", grant: str = "placeholder") -> dict
 def test_every_vault_and_role_is_asked_to_update_and_nothing_else(kind: str, role: str, grant: str) -> None:
     vault = _reduced(kind, role, grant)
 
-    code = onboarding.vault_problem(vault, {})
+    code = onboarding.vault_problem(vault, _CONFIRMED)
 
     assert code == "needs_update"
     assert onboarding.problem_step(code, vault).message == (_PERSONAL if kind == "personal" else _TEAM)
     assert not onboarding.is_awaiting_access(vault)
+    assert start_over.vault_state(vault) == "needs_update"
+    assert start_over.offer(vault, _CONFIRMED).kind == "not_offered"
     with pytest.raises(VaultAppUpdateNeeded, match="update Servonaut"):
         require_readable(vault)
 
@@ -60,6 +68,25 @@ def test_another_vault_is_judged_as_before(vault: dict[str, Any]) -> None:
     assert not app_update.needs_app_update(vault)
 
 
+def test_an_app_that_reads_the_newer_format_judges_such_a_vault_itself(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(format2_switch, "FORMAT2_READY", True)
+
+    monkeypatch.setattr(hybrid_kem, "is_usable", lambda: True)
+
+    assert not app_update.needs_app_update(_reduced("team", grant="none"))
+    assert not app_update.needs_app_update(_reduced("team"))  # there, a request to update is the service's fault
+
+
+def test_a_switched_on_app_without_the_algorithms_says_which_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(format2_switch, "FORMAT2_READY", True)
+    monkeypatch.setattr(hybrid_kem, "is_usable", lambda: False)
+    vault = {"kind": "team", "name": "Platform", "format": 2, "my_role": "member", "my_grant": None}
+
+    assert app_update.needs_app_update(vault)
+    message = onboarding.problem_step("needs_update", vault).message
+    assert "its encryption library is too old or was built without it" in message
+
+
 @pytest.mark.parametrize(("kind", "sentence"), [("personal", _PERSONAL), ("team", _TEAM)])
 def test_the_vault_screen_names_the_vault_it_speaks_of(kind: str, sentence: str) -> None:
     assert blocked_sentence("needs_update", _reduced(kind), str) == sentence
@@ -70,9 +97,19 @@ def test_a_minimum_version_is_named_only_when_it_is_above_this_one(minimum: str 
     running = get_client_identity().version
     minimum = running if minimum is None else minimum
 
-    said = vault_format_message("vault_format_2", minimum_version=minimum)
+    said = vault_format_message("vault_format_2", missing_library=False, minimum_version=minimum)
 
     assert (f"(version {minimum} or newer)" in said) is named, said
+
+
+def test_the_headline_says_the_update_first_and_the_other_reason_too() -> None:
+    lost = {"kind": "team", "name": "Web", "my_role": "owner", "my_grant": None,
+            "access_recovery": {"state": "locked_out"}}
+
+    step = onboarding.vault_step([lost, _reduced("team")], status=_CONFIRMED, can_create_personal=False)
+
+    assert step.code == "needs_update"
+    assert step.message == f'{_TEAM} Nobody holds the key of the team vault "Web" any more. Its items cannot be read.'
 
 
 def test_the_headline_asks_for_the_update_before_anything_else() -> None:

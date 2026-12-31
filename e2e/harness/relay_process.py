@@ -29,7 +29,8 @@ from e2e.harness.processes import (
 
 def _is_listener(cmdline: Sequence[str]) -> bool:
     """True for a ``servonaut connect`` process (the one-shot forms included)."""
-    return "servonaut.main" in cmdline and "connect" in cmdline
+    app = "servonaut.main" in cmdline or any(arg.endswith("format2_main.py") for arg in cmdline)
+    return app and "connect" in cmdline
 
 
 def stop_journey_listeners(armed_log: Path, sandbox_root: Path) -> list[str]:

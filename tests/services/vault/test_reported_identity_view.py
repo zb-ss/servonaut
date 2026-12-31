@@ -139,7 +139,7 @@ async def test_a_grant_run_with_an_older_service_changes_a_due_key() -> None:
 
     run = await _process_vault_grants(service, vault, None, _ApprovalCounter(None), {})
 
-    service.rotation.rotate.assert_awaited_once_with(VAULT_ID)
+    service.rotation.rotate.assert_awaited_once_with(VAULT_ID, unattended=True)
     assert "rotation_not_allowed" not in run
 
 
@@ -242,7 +242,9 @@ async def test_any_other_refusal_of_a_recovery_is_passed_on() -> None:
 # -- a recovery key the service wants covered --------------------------------
 
 
-@pytest.mark.parametrize("role, who", [("owner", "Only you"), ("admin", "Only the team's owner")])
+@pytest.mark.parametrize("role, who", [
+    ("owner", "servonaut vault escrow remove --vault"), ("admin", "Ask the team's owner to remove it"),
+])
 def test_a_refused_key_change_names_the_recovery_key_and_who_removes_it(role, who) -> None:
     from servonaut.services.vault.rotation import _recovery_keys_left_out
 
@@ -252,5 +254,5 @@ def test_a_refused_key_change_names_the_recovery_key_and_who_removes_it(role, wh
 
     said = _recovery_keys_left_out(vault, refused)
 
-    assert 'the recovery key "Office safe"' in said and f"{who} can remove that recovery key" in said
+    assert 'the vault recovery key "Office safe"' in said and who in said
     assert _recovery_keys_left_out(vault, APIError(code="grant_coverage", message="no", status=422)) is None

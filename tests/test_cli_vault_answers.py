@@ -9,10 +9,12 @@ import json
 
 import pytest
 
+from servonaut.services.vault.display import safety_number
 from servonaut.cli import vault as cli_vault
 from servonaut.cli import vault_words
 from servonaut.services.memory import custody_move
 from servonaut.services.vault.display import EXPOSURE_RESOLUTIONS
+from servonaut.services.vault.removed_keys import ReturnedKey
 
 OWN = "11" * 32
 OTHER = "ab" * 32
@@ -42,15 +44,15 @@ _SAYS_OWN = [
 def test_your_safety_number_is_the_number_of_the_keys_held_here(said):
     text = "\n".join(said(OWN))
 
-    assert vault_words.safety_number(OWN) in text
-    assert vault_words.safety_number(OTHER) not in text
+    assert safety_number(OWN) in text
+    assert safety_number(OTHER) not in text
 
 
 @pytest.mark.parametrize("said", _SAYS_OWN)
 def test_without_keys_no_number_is_shown(said):
     text = "\n".join(said(None))
 
-    assert vault_words.safety_number(OTHER) not in text
+    assert safety_number(OTHER) not in text
     assert "holds no vault keys, so it cannot show" in text
 
 
@@ -231,7 +233,7 @@ def test_status_with_locked_keys_says_locked_and_nothing_about_missing_keys(caps
     out = capsys.readouterr().out
     assert "The vault keys on this computer are locked, so your safety number cannot be shown." in out
     assert "holds no vault keys" not in out and "another vault identity" not in out
-    assert vault_words.safety_number(OTHER) not in out
+    assert safety_number(OTHER) not in out
 
 
 def test_identity_confirm_with_locked_keys_says_locked():
@@ -253,6 +255,50 @@ def test_the_next_step_does_not_ask_to_add_a_computer_that_holds_keys(has_file, 
     status = {"remote": {"identity": {"trust_status": "confirmed"}}, "local_identity": None}
 
     assert asyncio.run(service.next_step(status))["code"] == code
+
+
+@pytest.mark.parametrize("seen, code, approval", [
+    (None, "recover_device", False), ("2026-01-01T10:00:00Z", "add_device", True),
+], ids=["no-device-used-it", "a-device-used-it"])
+def test_the_next_step_asks_for_an_approval_only_where_a_device_could_give_it(seen, code, approval):
+    from types import SimpleNamespace
+
+    from servonaut.services.vault.command_service import VaultCommandService
+
+    service = VaultCommandService.__new__(VaultCommandService)
+    service.store = SimpleNamespace(has_persisted_identity=lambda: False)
+    status = {"remote": {"identity": {"trust_status": "confirmed"},
+                         "devices": [{"status": "active", "last_seen_at": seen}]}, "local_identity": None}
+
+    step = asyncio.run(service.next_step(status))
+
+    assert step["code"] == code and ("approve" in step["message"]) is approval
+
+
+@pytest.mark.parametrize("seen", [None, "2026-01-01T10:00:00Z"], ids=["no-device-used-it", "a-device-used-it"])
+@pytest.mark.parametrize("has_file, code", [(False, "confirm_reset"), (True, "keys_locked")])
+def test_the_next_step_of_a_reset_asked_for_elsewhere_names_the_email_and_recover(seen, has_file, code):
+    from types import SimpleNamespace
+
+    from servonaut.services.vault.command_service import VaultCommandService
+
+    async def signed_in():
+        return 1
+
+    service = VaultCommandService.__new__(VaultCommandService)
+    service.store = SimpleNamespace(has_persisted_identity=lambda: has_file, stored_user_id=lambda: None)
+    service.auth = SimpleNamespace(user_id=1)
+    status = {"remote": {"identity": {"trust_status": "confirmed"},
+                         "devices": [{"status": "active", "last_seen_at": seen}],
+                         "pending_reset": {"requested_at": "2026-01-01T10:00:00Z"}}, "local_identity": None}
+
+    step = asyncio.run(service.next_step(status))
+
+    assert step["code"].startswith(code)
+    if not has_file:
+        assert "requested on" in step["message"] and "cancel it there" in step["message"]
+        assert "`servonaut vault recover` and enter your new recovery key" in step["message"]
+        assert "approve" not in step["message"]
 
 
 def test_a_command_that_asks_without_a_terminal_says_so(capsys, monkeypatch):
@@ -626,3 +672,23 @@ def test_ctrl_d_at_a_hidden_question_stops_like_ctrl_c(capsys, monkeypatch):
 
     error = capsys.readouterr().err
     assert "Stopped. Nothing was changed." in error and "terminal is needed" not in error
+
+
+def test_the_command_line_prints_a_returned_key_question_as_before(monkeypatch, capsys) -> None:
+    prompts: list = []
+    monkeypatch.setattr(cli_vault, "read_line", lambda prompt: prompts.append(prompt) or "y")
+    question = ReturnedKey(("First line.", "Second line."), "Keep it?", "back", "key", "safe", "", "", True)
+
+    assert cli_vault._ask_about_returned_key(question) is True
+    assert capsys.readouterr().err == "First line.\nSecond line.\n"
+    assert prompts == ["Keep it? [y/N] "]
+
+
+def test_the_listed_recovery_keys_are_printed_without_the_added_codes(capsys) -> None:
+    key = {"id": "1", "escrow_id": "e", "label": "safe", "added": None, "opens_current_vault_key": True,
+           "state": "listed"}
+    listed = {"vault_id": "v", "recovery_keys": [{**key, "state_code": "listed", "day": None}], "may_remove": True}
+
+    cli_vault._say_recovery_keys(listed, True)
+
+    assert json.loads(capsys.readouterr().out) == {"vault_id": "v", "recovery_keys": [key]}

@@ -17,6 +17,7 @@ from servonaut.services.vault.reset_impact import ResetImpact, assess
 from servonaut.services.vault.start_over import offer, vault_state
 
 from tests._async_bounds import wait_until
+from tests.format2_position import only_off
 from tests.services.vault.test_start_over_removal import World, locked_vault
 from tests.test_cli_vault_start_over import Service, marker, run  # noqa: F401 - marker is a fixture
 from tests.test_vault_blocked_screen import _loaded, _personal, _text
@@ -39,6 +40,7 @@ def _row(changes: dict[str, Any]) -> dict[str, Any]:
     return {**_personal(), **changes}
 
 
+@only_off("an app that reads the newer format offers by what it verified")
 @pytest.mark.parametrize("changes", _NEWER, ids=_IDS)
 def test_nothing_offers_to_remove_it(changes: dict[str, Any]) -> None:
     row = _row(changes)
@@ -52,6 +54,7 @@ def test_nothing_offers_to_remove_it(changes: dict[str, Any]) -> None:
     assert onboarding.closed_personal_code(row) == "needs_update"
 
 
+@only_off("an app that reads the newer format starts over with it")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("changes", _NEWER, ids=_IDS)
 async def test_the_removal_itself_refuses_it_and_sends_nothing(tmp_path, changes: dict[str, Any]) -> None:
@@ -60,13 +63,15 @@ async def test_the_removal_itself_refuses_it_and_sends_nothing(tmp_path, changes
     with pytest.raises(StartOverRefused) as refused:
         await world.flow.review(world.vault["vault_id"], [])
 
+    said = str(refused.value)
     assert refused.value.code == "needs_update"
-    assert str(refused.value).startswith("nothing was removed: your personal vault uses the new vault format")
+    assert said.startswith("nothing was removed: your personal vault uses the new vault format")
     assert "nothing was removed" not in str(refused.value.while_earlier_unanswered())
     assert world.posted == []
     world.api.request_signed.assert_not_awaited()
 
 
+@only_off("an app that reads the newer format starts over with it")
 @pytest.mark.parametrize("argv", [("--dry-run",), ()], ids=["dry-run", "removal"])
 def test_the_command_refuses_it_before_anything_is_asked(tmp_path, monkeypatch, capsys, argv) -> None:
     world = World(tmp_path, locked_vault(format=2))
@@ -80,11 +85,13 @@ def test_the_command_refuses_it_before_anything_is_asked(tmp_path, monkeypatch, 
     status, out, err = run(service, monkeypatch, capsys, *argv, typed="Personal\n")
 
     assert status != 0
-    assert "uses the new vault format" in out + err and "update Servonaut" in out + err
+    assert "uses the new vault format" in out + err
+    assert "update Servonaut" in out + err
     assert "Type" not in out + err
     assert service.confirmations == [] and world.posted == []
 
 
+@only_off("an app that reads the newer format opens it")
 def test_the_vault_list_names_no_command_that_removes_it(capsys) -> None:
     vault._print_vaults([_row({"format": 2})])
 
@@ -94,6 +101,7 @@ def test_the_vault_list_names_no_command_that_removes_it(capsys) -> None:
     assert "start-over" not in said
 
 
+@only_off("an app that reads the newer format offers by what it verified")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("size", [(160, 50), (100, 30)])
 async def test_the_vault_screen_does_not_offer_to_start_over(size) -> None:
@@ -143,6 +151,7 @@ class _Lost(_OnboardingService):
         return self.impact
 
 
+@only_off("an app that reads the newer format can open it")
 @pytest.mark.asyncio
 async def test_the_reset_check_notices_it() -> None:
     class Wire:
@@ -200,6 +209,7 @@ async def test_no_remark_about_its_recovery_key_comes_before_the_update_message(
     assert capsys.readouterr().err == ""
 
 
+@only_off("an app that reads the newer format need not wait")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("changes", "waits"), [({"format": 2}, True), ({}, False)], ids=["newer", "current"])
 async def test_the_command_service_tells_a_newer_vault(changes: dict[str, Any], waits: bool) -> None:

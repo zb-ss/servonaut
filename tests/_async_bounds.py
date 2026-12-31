@@ -15,6 +15,8 @@ from collections.abc import Callable, Coroutine
 from typing import Any, TypeVar
 
 import pytest
+from textual.app import App
+from textual.widget import Widget
 
 T = TypeVar("T")
 
@@ -166,3 +168,16 @@ def run_within(coroutine: Coroutine[Any, Any, T], seconds: float) -> T:
     if "error" in outcome:
         raise outcome["error"]
     return outcome["result"]
+
+
+async def wait_for_focus(app: App, shown: Callable[[], bool], kind: type[Widget] = Widget) -> None:
+    """Wait until *shown* holds, a widget of *kind* has the focus, and that widget has acted on it.
+
+    ``app.focused`` and ``has_focus`` can both be set before the widget handles
+    the message that tells it so. An input selects its text only then, so text
+    filled in or a picture taken in between differs from one run to the next.
+    """
+    await wait_until(lambda: shown() and isinstance(app.focused, kind))
+    acted = asyncio.Event()
+    assert app.focused is not None and app.focused.call_later(acted.set)  # handled after what already waits there
+    await asyncio.wait_for(acted.wait(), timeout=STEP_TIMEOUT_SECONDS)

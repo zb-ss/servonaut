@@ -59,7 +59,6 @@ _CONFIG_VAULT_UNOPENABLE = (
     "Your personal vault cannot be opened with your vault identity, so config "
     "sync cannot read its key. Open the Vault screen to see what you can do."
 )
-
 _PERSONAL_VAULT_NEEDS_UPDATE = (
     "Your personal vault uses the new vault format, so Memory Sync cannot read "
     "its key on this computer. Update Servonaut."

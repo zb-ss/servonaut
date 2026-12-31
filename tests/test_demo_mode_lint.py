@@ -59,6 +59,29 @@ class AllowlistEntry(NamedTuple):
 # ---------------------------------------------------------------------------
 
 _ALLOWLIST: List[AllowlistEntry] = [
+    AllowlistEntry("screens/vault_add_computer.py", "refresh_after_demo_toggle", "update",
+                   "Redraws the computer's name through the scrubber the dialog was given."),
+    AllowlistEntry("screens/vault_add_computer.py", "redraw", "update",
+                   "Redraws values that demo mode replaces with a hidden mark."),
+    AllowlistEntry("screens/_read_through.py", "_look", "update",
+                   "Shows the app's own sentence that the list has to be read first."),
+    AllowlistEntry("screens/vault_first_recipients.py", "_looked", "update",
+                   "Shows the app's own sentence that the list has to be read first."),
+    AllowlistEntry("screens/vault_first_recipients.py", "refresh_after_demo_toggle", "update",
+                   "Redraws rows that demo mode replaces with scrubbed names and hidden numbers."),
+    AllowlistEntry("screens/vault.py", "refresh_after_demo_toggle", "update",
+                   "The approval question after the toggle: lines and vault name are scrubbed again, and every "
+                   "safety number is hidden."),
+    AllowlistEntry("screens/vault_recover.py", "refresh_after_demo_toggle", "update",
+                   "Redraws texts through the scrubber the dialog was given; numbers are hidden in demo mode."),
+    AllowlistEntry("screens/vault_import_modal.py", "refresh_after_demo_toggle", "update",
+                   "Redraws the title, whose vault name goes through the dialog's scrubber."),
+    AllowlistEntry("screens/vault_upgrade.py", "_say_numbers_hidden", "update",
+                   "Shows the app's own sentence that demo mode hides the safety numbers."),
+    AllowlistEntry("screens/vault_recover.py", "_looked", "update",
+                   "Shows the app's own sentence that the text has to be read first."),
+    AllowlistEntry("screens/vault_recovery_keys.py", "refresh_after_demo_toggle", "update",
+                   "Redraws names the dialog gets from its caller already scrubbed for the current demo mode."),
     AllowlistEntry("widgets/fleet_notes.py", "_draw", "update",
                    "Draws rows the server list already redacted: demo mode gets each note's demo wording."),
     AllowlistEntry("screens/_hetzner_placement_display.py", "refresh_after_demo_toggle", "update",
@@ -196,6 +219,25 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("screens/vault_start_over.py", "_paint", "update",
                    "Every write passes _scrub (demo redaction); names, labels, server names and fingerprints "
                    "are replaced where the lines are built."),
+    AllowlistEntry("screens/_vault_questions.py", "refresh_after_demo_toggle", "update",
+                   "Redraws the open question after the toggle; the vault's name, the lines, the notice and the "
+                   "prompt all pass the screen's scrub_text again, and fingerprints are hidden."),
+    AllowlistEntry("screens/_read_through.py", "_look", "update",
+                   "Adds row numbers to a set of seen rows; writes no text."),
+    AllowlistEntry("screens/vault_upgrade.py", "_paint", "update",
+                   "Every name is scrubbed or replaced by a stand-in by the screen's own helpers; "
+                   "a demo toggle repaints."),
+    AllowlistEntry("screens/vault_upgrade.py", "_looked", "update",
+                   "Writes the fixed hint about reading the whole list, without vault or member data."),
+    AllowlistEntry("screens/vault_key_change.py", "_looked", "update",
+                   "Writes the fixed hint about reading the whole list, without vault or member data."),
+    AllowlistEntry("screens/vault_key_change.py", "_sync_continue", "update",
+                   "Writes the fixed hint about reading the whole list, without vault or member data."),
+    AllowlistEntry("screens/vault_key_change.py", "refresh_after_demo_toggle", "update",
+                   "Redraws the open question after the toggle; the vault's name, the account, people, item names "
+                   "and the service's reasons are built again through the demo redaction, fingerprints hidden."),
+    AllowlistEntry("screens/_vault_key_change_part.py", "_offer_next", "update",
+                   "Writes the fixed label of the next step, without vault or member data."),
     AllowlistEntry("screens/vault.py", "_records_heading", "update",
                    "Heading labels are fixed call-site strings; context contains counts and "
                    "scoped names protected by _display_record_name and scrub_for_display."),

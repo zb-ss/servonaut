@@ -493,7 +493,7 @@ async def test_vault_bind_modal_race_guard_personal_create_scope_and_scrub() -> 
         await first_task
         assert modal.query_one("#vault_bind_item", Select).value == "new-key"
 
-        # Demo mode scrubs vault_name passed into VaultImportModal.
+        # VaultImportModal gets the real name; it shows the stand-in itself.
         captured = {}
 
         def _fake_import_modal(*_args, **kwargs):
@@ -508,7 +508,7 @@ async def test_vault_bind_modal_race_guard_personal_create_scope_and_scrub() -> 
             patch.object(app, "push_screen_wait", AsyncMock(return_value=None)),
         ):
             await modal._import_key_inline()
-        assert "Ops-Secret-Vault" not in captured["vault_name"]
+        assert captured["vault_name"] == "Ops-Secret-Vault"
         assert captured["team_vault"] is False
 
         # The kind the vault list carries decides the team-vault note.

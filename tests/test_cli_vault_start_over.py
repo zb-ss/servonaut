@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from servonaut.services.format2_switch import release_switch
 from servonaut.cli import prompting, vault, vault_start_over
 from servonaut.services.memory import key_custody
 from servonaut.services.vault import onboarding
@@ -303,7 +304,7 @@ def test_dry_run_only_reads(monkeypatch, capsys, marker):
     assert status == 0 and service.confirmations == []
     assert one_object(out) == json.loads(json.dumps(service.start_over_review.return_value.to_dict()))
     assert "dry run" in err and "servonaut login" in err
-    service.finish_pending_start_over.assert_awaited_once()
+    service.finish_pending_start_over.assert_not_awaited()
     assert len(service.listeners) == 1
 
 
@@ -472,7 +473,9 @@ def test_setting_up_a_recovery_key_says_its_limit_first(
     service = _escrow_service(shared=shared)
     status, err = escrow(
         service, monkeypatch, capsys, "setup", "--label", "paper", typed=typed, terminal=terminal)
-    assert ("cannot yet open a personal vault with it" in err) is said
+    limit = ("can't open your personal vault after an identity reset yet" if release_switch().ready
+             else "cannot yet open a personal vault with it")
+    assert (limit in err) is said
     assert service.setup_escrow.await_count == int(made) and status == (0 if made else 5)
 
 
@@ -591,15 +594,14 @@ def test_a_failure_before_the_request_is_not_an_unknown_outcome(monkeypatch, cap
     assert status == 1 and one_object(out)["code"] == "could_not_check" and "secret words" not in out + err
 
 
-def test_a_dry_run_finishes_an_earlier_removal_although_no_vault_is_left(monkeypatch, capsys):
+def test_a_dry_run_leaves_an_earlier_removal_to_the_real_run(monkeypatch, capsys):
     service = Service()
-    service.finish_pending_start_over.return_value = removed(
-        outcome="already_removed", removed=None, new_vault="not_asked", new_vault_id=None)
-    service.personal_vault_row.return_value = None
+    service.start_over_owes_finishing = AsyncMock(return_value=True)
     status, out, _err = run(service, monkeypatch, capsys, "--dry-run")
 
-    assert status == 0 and "vault create --name Personal" in out
-    service.create_vault_after_start_over.assert_not_awaited()
+    assert status == 0 and "still to be finished" in out and "Nothing was changed." in out
+    service.finish_pending_start_over.assert_not_awaited()
+    assert service.listeners == []
 
 
 def test_ctrl_c_while_the_request_is_out_does_not_say_what_happened(monkeypatch, capsys):
@@ -655,11 +657,10 @@ def test_what_counts_as_a_terminal(monkeypatch, out, err, at_terminal):
 
 def test_a_dry_run_that_names_the_vault_after_a_lost_answer(monkeypatch, capsys):
     service = Service()
-    service.finish_pending_start_over.return_value = removed(
-        outcome="already_removed", removed=None, new_vault="not_asked", new_vault_id=None)
+    service.start_over_owes_finishing = AsyncMock(return_value=True)
     service.resolve_vault_id.side_effect = VaultUserError("no vault has that name")
     status, out, err = run(service, monkeypatch, capsys, "--dry-run", "--vault", "Personal")
-    assert status == 0 and "already removed" in out and "Nothing was removed" not in out + err
+    assert status == 0 and "still to be finished" in out and "Nothing was removed" not in out + err
 
 
 def test_no_error_stream_leaves_one_object_on_standard_output(monkeypatch, capsys):

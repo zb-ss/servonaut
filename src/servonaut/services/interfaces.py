@@ -1050,7 +1050,7 @@ class ConfigSyncServiceInterface(ABC):
     ) -> dict:
         """Switch to a vault-held key and remove the passphrase snapshots; re-runnable.
 
-        *recovery_gate* proves the vault recovery key before anything is written.
+        *recovery_gate* proves the identity recovery key before anything is written.
         """
 
     @abstractmethod

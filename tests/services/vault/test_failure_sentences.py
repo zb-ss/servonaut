@@ -15,6 +15,8 @@ from servonaut.services.vault.errors import VaultUserError, loggable_failure, va
 from servonaut.utils.validation import validate_provider
 
 _SERVER_TEXT = "text the service sent"
+# Caught in the module that raises it, so nobody is ever shown one.
+_STAYS_INSIDE = {"_DifferentAnswer"}
 
 
 def _failure_classes() -> list[type[BaseException]]:
@@ -24,6 +26,7 @@ def _failure_classes() -> list[type[BaseException]]:
         found.update(
             value for value in vars(module).values()
             if isinstance(value, type) and issubclass(value, BaseException) and value.__module__ == module.__name__
+            and value.__name__ not in _STAYS_INSIDE
         )
     return sorted(found, key=lambda cls: f"{cls.__module__}.{cls.__name__}")
 
@@ -36,8 +39,8 @@ def test_the_walk_sees_the_failure_classes():
 
 @pytest.mark.parametrize("cls", _failure_classes(), ids=lambda cls: cls.__name__)
 def test_no_vault_failure_is_shown_as_its_class_name(cls):
-    # A VaultUserError shows its own message, which needs its constructor.
-    if issubclass(cls, VaultUserError):
+    # These show their own message, which needs the constructor.
+    if issubclass(cls, VaultUserError) or getattr(cls, "user_message_safe", False):
         return
     reason = vault_failure_reason(cls.__new__(cls))
 

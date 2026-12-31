@@ -1,0 +1,389 @@
+{
+ "status text": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "Your vault is ready.",
+   "",
+   "Your safety number: <number of owner>",
+   "Devices:",
+   "  fixture device (this computer): Active, last used never",
+   "Recovery key: none is stored."
+  ],
+  "sent": [
+   "GET /api/v1/vault/identity/me null x-servonaut-client",
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "verify-member text": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "Safety number of User 4244: <number of third>",
+   "Approved on this computer."
+  ],
+  "sent": [
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "grants unattended text": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "1 member still needs approval before getting access. In Example team's vault: 2 have access, 1 is waiting for access."
+  ],
+  "sent": [
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "status json": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "{",
+   "  \"custody_missing\": false,",
+   "  \"fingerprint\": \"<fingerprint>\",",
+   "  \"local_identity\": \"<fingerprint>\",",
+   "  \"next_step\": {",
+   "    \"action\": null,",
+   "    \"code\": \"ready\",",
+   "    \"command\": null,",
+   "    \"message\": \"Your vault is ready.\"",
+   "  },",
+   "  \"remote\": {",
+   "    \"devices\": [",
+   "      {",
+   "        \"activated_at\": \"<moment>\",",
+   "        \"activation_method\": \"first_device\",",
+   "        \"client\": \"cli\",",
+   "        \"created_at\": \"<moment>\",",
+   "        \"device_enc_public_key\": \"<bytes>\",",
+   "        \"device_id\": \"<id>\",",
+   "        \"device_kem_public_key\": null,",
+   "        \"device_sig_public_key\": \"<bytes>\",",
+   "        \"endorsed_by_device_id\": null,",
+   "        \"is_current\": false,",
+   "        \"last_seen_at\": \"<moment>\",",
+   "        \"max_vault_format\": 1,",
+   "        \"name\": \"fixture device\",",
+   "        \"platform\": \"linux\",",
+   "        \"revoke_reason\": null,",
+   "        \"revoked_at\": null,",
+   "        \"ssh_key_fingerprint\": null,",
+   "        \"ssh_public_key\": null,",
+   "        \"status\": \"active\"",
+   "      }",
+   "    ],",
+   "    \"identity\": {",
+   "      \"alg\": \"svn-v1\",",
+   "      \"bundle_sent_v1\": false,",
+   "      \"confirmed_via\": \"fixture\",",
+   "      \"created_at\": \"<moment>\",",
+   "      \"enc_public_key\": \"<bytes>\",",
+   "      \"fingerprint\": \"<fingerprint>\",",
+   "      \"grantable\": true,",
+   "      \"identity_id\": \"<id>\",",
+   "      \"keys_v2\": {",
+   "        \"created_at\": \"<moment>\",",
+   "        \"dsa_public_key\": \"<bytes>\",",
+   "        \"dsa_signature\": \"<bytes>\",",
+   "        \"kem_public_key\": \"<bytes>\",",
+   "        \"keys_fingerprint\": \"<fingerprint>\",",
+   "        \"signature\": \"<bytes>\",",
+   "        \"suite\": \"svn-v2\"",
+   "      },",
+   "      \"self_signature\": \"<bytes>\",",
+   "      \"sig_public_key\": \"<bytes>\",",
+   "      \"status\": \"active\",",
+   "      \"trust_status\": \"confirmed\",",
+   "      \"user_id\": 4242",
+   "    },",
+   "    \"last_holder_vaults\": [],",
+   "    \"mfa\": null,",
+   "    \"pending_reset\": null,",
+   "    \"previous_identities\": [],",
+   "    \"recovery_wrap\": {",
+   "      \"created_at\": null,",
+   "      \"last_fetched_at\": null,",
+   "      \"present\": false",
+   "    },",
+   "    \"settings\": {",
+   "      \"device_approval_ttl_seconds\": 900,",
+   "      \"format2\": {",
+   "        \"minimum_app_version\": \"\",",
+   "        \"publish_keys_enabled\": true,",
+   "        \"upgrades_enabled\": true",
+   "      },",
+   "      \"poll_after_seconds\": 300,",
+   "      \"request_signature_skew_seconds\": 300",
+   "    }",
+   "  }",
+   "}"
+  ],
+  "sent": [
+   "GET /api/v1/vault/identity/me null x-servonaut-client",
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "verify-member json": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "{",
+   "  \"approved_here\": true,",
+   "  \"display_name\": \"User 4244\",",
+   "  \"earlier_identities\": [],",
+   "  \"fingerprint\": \"<fingerprint>\",",
+   "  \"grantable\": true,",
+   "  \"identity_id\": \"<id>\",",
+   "  \"safety_number\": \"<number of third>\",",
+   "  \"user_id\": 4244,",
+   "  \"vault_id\": \"<id>\"",
+   "}"
+  ],
+  "sent": [
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "grants unattended json": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "[",
+   "  {",
+   "    \"accepted\": [],",
+   "    \"access_counts\": {",
+   "      \"awaiting_approval\": 1,",
+   "      \"granted\": 2",
+   "    },",
+   "    \"granted_members\": [],",
+   "    \"grants_processed\": true,",
+   "    \"identity_approvals\": {",
+   "      \"approved\": [],",
+   "      \"pending\": []",
+   "    },",
+   "    \"pending_confirmation\": [",
+   "      {",
+   "        \"identity_changed\": false,",
+   "        \"identity_id\": \"<id>\",",
+   "        \"safety_number\": \"<number of third>\",",
+   "        \"user_id\": 4244",
+   "      }",
+   "    ],",
+   "    \"skipped\": [],",
+   "    \"vault\": {",
+   "      \"kind\": \"team\",",
+   "      \"name\": \"Team vault\",",
+   "      \"team_name\": \"Example team\",",
+   "      \"vault_id\": \"<id>\"",
+   "    },",
+   "    \"vault_blocked\": false",
+   "  }",
+   "]"
+  ],
+  "sent": [
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "grants answered": {
+  "code": 0,
+  "err": [
+   "User 4244 <<address of 4244>> (member) is waiting for access to this vault.",
+   "Safety number: <number of third>",
+   "Approve only if they confirm exactly this safety number over a channel you trust."
+  ],
+  "out": [
+   "Granted access to 1 member. In Example team's vault: 3 have access."
+  ],
+  "sent": [
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "POST /api/v1/vaults/<id>/recipients/4244/approve {\"approval_signature\": \"<bytes>\", \"fingerprint\": \"<fingerprint>\", \"identity_id\": \"<id>\"} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "POST /api/v1/vaults/<id>/grants {\"grants\": [{\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4244, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}], \"version\": 1} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "rotate text": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "The key of \"Team vault\" was replaced (now version 2). 3 people have access."
+  ],
+  "sent": [
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults/<id>/items {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "POST /api/v1/vaults/<id>/rotate {\"escrow_grants\": [], \"expected_version\": 1, \"grants\": [{\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4242, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}, {\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4243, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}, {\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4244, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}], \"item_rewraps\": [], \"version\": {\"prev_hash\": \"<bytes>\", \"public_key\": \"<bytes>\", \"signature\": \"<bytes>\", \"version\": 2}} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "rotate json": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "{",
+   "  \"current_version\": 3,",
+   "  \"grants_created\": 3,",
+   "  \"items_rewrapped\": 0,",
+   "  \"retired_version\": 2,",
+   "  \"rotation\": {",
+   "    \"reasons\": [],",
+   "    \"required\": false,",
+   "    \"required_since\": null",
+   "  },",
+   "  \"skipped_recipients\": [],",
+   "  \"vault\": {",
+   "    \"kind\": \"team\",",
+   "    \"name\": \"Team vault\",",
+   "    \"vault_id\": \"<id>\"",
+   "  }",
+   "}"
+  ],
+  "sent": [
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults/<id>/items {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "POST /api/v1/vaults/<id>/rotate {\"escrow_grants\": [], \"expected_version\": 2, \"grants\": [{\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4242, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}, {\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4243, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}, {\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4244, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}], \"item_rewraps\": [], \"version\": {\"prev_hash\": \"<bytes>\", \"public_key\": \"<bytes>\", \"signature\": \"<bytes>\", \"version\": 3}} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "grants changed answered": {
+  "code": 0,
+  "err": [
+   "User 4243 <<address of 4243>> (member) is waiting for access to this vault.",
+   "Their vault identity changed since this computer last saw it. Approve only if they confirm they set Servonaut up again (a new computer, a reset): otherwise someone else may be using their account.",
+   "Safety number: <number of new member>",
+   "Approve only if they confirm exactly this safety number over a channel you trust."
+  ],
+  "out": [
+   "[",
+   "  {",
+   "    \"accepted\": [",
+   "      {",
+   "        \"recipient_identity_id\": \"<id>\",",
+   "        \"recipient_user_id\": 4243",
+   "      }",
+   "    ],",
+   "    \"access_counts\": {",
+   "      \"granted\": 3",
+   "    },",
+   "    \"granted_members\": [",
+   "      {",
+   "        \"display_name\": \"User 4243\",",
+   "        \"email\": \"<address of 4243>\",",
+   "        \"name\": null,",
+   "        \"user_id\": 4243",
+   "      }",
+   "    ],",
+   "    \"grants_processed\": true,",
+   "    \"identity_approvals\": {",
+   "      \"approved\": [],",
+   "      \"pending\": []",
+   "    },",
+   "    \"pending_confirmation\": [],",
+   "    \"skipped\": [],",
+   "    \"vault\": {",
+   "      \"kind\": \"team\",",
+   "      \"name\": \"Team vault\",",
+   "      \"team_name\": \"Example team\",",
+   "      \"vault_id\": \"<id>\"",
+   "    },",
+   "    \"vault_blocked\": false",
+   "  }",
+   "]"
+  ],
+  "sent": [
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "POST /api/v1/vaults/<id>/recipients/4243/approve {\"approval_signature\": \"<bytes>\", \"fingerprint\": \"<fingerprint>\", \"identity_id\": \"<id>\"} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "POST /api/v1/vaults/<id>/grants {\"grants\": [{\"recipient_identity_id\": \"<id>\", \"recipient_user_id\": 4243, \"sealed_private_key\": \"<bytes>\", \"signature\": \"<bytes>\"}], \"version\": 3} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "grants settled": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "[",
+   "  {",
+   "    \"accepted\": [],",
+   "    \"access_counts\": {",
+   "      \"granted\": 3",
+   "    },",
+   "    \"granted_members\": [],",
+   "    \"grants_processed\": true,",
+   "    \"identity_approvals\": {",
+   "      \"approved\": [],",
+   "      \"pending\": []",
+   "    },",
+   "    \"pending_confirmation\": [],",
+   "    \"skipped\": [],",
+   "    \"vault\": {",
+   "      \"kind\": \"team\",",
+   "      \"name\": \"Team vault\",",
+   "      \"team_name\": \"Example team\",",
+   "      \"vault_id\": \"<id>\"",
+   "    },",
+   "    \"vault_blocked\": false",
+   "  }",
+   "]"
+  ],
+  "sent": [
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "verify-member after": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "{",
+   "  \"approved_here\": true,",
+   "  \"display_name\": \"User 4243\",",
+   "  \"earlier_identities\": [],",
+   "  \"fingerprint\": \"<fingerprint>\",",
+   "  \"grantable\": true,",
+   "  \"identity_id\": \"<id>\",",
+   "  \"safety_number\": \"<number of new member>\",",
+   "  \"user_id\": 4243,",
+   "  \"vault_id\": \"<id>\"",
+   "}"
+  ],
+  "sent": [
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "verify-member after text": {
+  "code": 0,
+  "err": [],
+  "out": [
+   "Safety number of User 4243: <number of new member>",
+   "Approved on this computer."
+  ],
+  "sent": [
+   "GET /api/v1/vaults {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp",
+   "GET /api/v1/vaults/<id> {} x-servonaut-client,x-servonaut-device,x-servonaut-nonce,x-servonaut-signature,x-servonaut-timestamp"
+  ]
+ },
+ "files": {
+  "vault/state.json": [
+   "{",
+   " \"ca_audit_heads\": {},",
+   " \"identity_pins\": {",
+   "  \"4242\": \"<fingerprint>\",",
+   "  \"4242:<fingerprint>\": \"<fingerprint>\",",
+   "  \"4243\": \"<fingerprint>\",",
+   "  \"4243:<fingerprint>\": \"<fingerprint>\",",
+   "  \"4243:<fingerprint>\": \"<fingerprint>\",",
+   "  \"4244\": \"<fingerprint>\",",
+   "  \"4244:<fingerprint>\": \"<fingerprint>\"",
+   " },",
+   " \"item_revisions\": {},",
+   " \"v\": 1,",
+   " \"vault_heads\": {",
+   "  \"<id>\": {",
+   "   \"record_hash\": \"<fingerprint>\",",
+   "   \"version\": 3",
+   "  }",
+   " }",
+   "}"
+  ]
+ }
+}

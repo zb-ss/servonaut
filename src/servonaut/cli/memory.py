@@ -1408,7 +1408,8 @@ _MOVE_CONFIRM_CONFIG = (
     "need access to your vault to restore it. It is skipped when your account "
     "has no config snapshots."
 )
-_MOVE_CONFIRM_PROOF = "You will be asked for your vault recovery key first."
+_MOVE_CONFIRM_PROOF = "You will be asked for your identity recovery key first."
+_MOVE_KEY_PROMPT = "Identity recovery key (starts with SVRK1-): "
 _CONFIG_NO_SNAPSHOTS = "Config sync has no snapshots on your account, so it was not touched."
 _MOVE_OUTCOME_TEXT: Dict[str, str] = {
     "moved": "Memory Sync now keeps its key in your vault.",
@@ -1560,7 +1561,7 @@ async def _move_memory_part(
 ) -> Dict[str, Any]:
     report = await mover.run(
         _move_secret_provider("Memory Sync passphrase: ", "passphrase", args.passphrase_stdin, lines),
-        _move_secret_provider("Vault recovery key: ", "recovery key", args.recovery_key_stdin, lines),
+        _move_secret_provider(_MOVE_KEY_PROMPT, "recovery key", args.recovery_key_stdin, lines),
         _move_say(use_json, _MOVE_STEP_LINES),
         recovery_gate=proof,
     )
@@ -1611,7 +1612,7 @@ async def _run_move(mover: Any, config_sync: Any, auth: Any, args: Any, use_json
     """
     lines = _StdinLines()
     proof = _RecoveryProof(
-        mover, _move_secret_provider("Vault recovery key: ", "recovery key", args.recovery_key_stdin, lines),
+        mover, _move_secret_provider(_MOVE_KEY_PROMPT, "recovery key", args.recovery_key_stdin, lines),
     )
     summary: Dict[str, Any] = {"ok": True}
     if not args.skip_memory:

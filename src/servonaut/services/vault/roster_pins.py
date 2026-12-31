@@ -21,6 +21,10 @@ class IdentityPinChangedError(crypto.IntegrityError):
     """Raised when a verified identity differs from its persisted TOFU pin."""
 
 
+#: How a change to the pins is written; by default the pins alone, with a keys pin beside them.
+Store = Callable[[Callable[[dict[str, str]], None]], None]
+
+
 def decode_b64(value: Any, field: str) -> bytes:
     """Decode a strict padded base64 wire field."""
     if not isinstance(value, str):
@@ -92,6 +96,7 @@ class RosterPins:
         *,
         confirm_changed: bool = False,
         shown: object = _ANY,
+        store: Store | None = None,
     ) -> bytes:
         """Verify and pin an identity, requiring consent for a changed pin.
 
@@ -116,7 +121,7 @@ class RosterPins:
             # unverifiable.
             pins[f"{user_id}:{encoded}"] = encoded
 
-        self._update(pin)
+        (store or self._update)(pin)
         return fingerprint
 
     def current(self, identity: Mapping[str, Any]) -> str | None:
@@ -125,6 +130,7 @@ class RosterPins:
 
     async def observe_if_accepted(
         self, identity: Mapping[str, Any], ask: Callable[[bool], Awaitable[bool]], *, changed: bool,
+        store: Store | None = None,
     ) -> bool:
         """Pin *identity* if the person accepts it; return whether they did.
 
@@ -136,7 +142,7 @@ class RosterPins:
             if not await ask(changed):
                 break
             try:
-                self.observe(identity, confirm_changed=changed, shown=shown)
+                self.observe(identity, confirm_changed=changed, shown=shown, store=store)
             except IdentityPinChangedError:
                 if last_try:
                     raise
@@ -145,7 +151,7 @@ class RosterPins:
             return True
         return False
 
-    def approve_retired(self, identity: Mapping[str, Any]) -> bytes:
+    def approve_retired(self, identity: Mapping[str, Any], store: Store | None = None) -> bytes:
         """Explicitly approve an earlier identity of a user, by its history key only.
 
         What the identity signed is trusted afterwards, but it does not become
@@ -159,7 +165,7 @@ class RosterPins:
         def approve(pins: dict[str, str]) -> None:
             pins[f"{user_id}:{encoded}"] = encoded
 
-        self._update(approve)
+        (store or self._update)(approve)
         return fingerprint
 
     def _update_by_saving(self, change: Callable[[dict[str, str]], None]) -> None:

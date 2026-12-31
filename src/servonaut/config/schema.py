@@ -2077,6 +2077,8 @@ class VaultConfig:
     binding_read_backoff_seconds: float = 60.0
     # How often the Vault screen looks for an opened identity-confirmation link.
     identity_confirmation_check_seconds: float = 30.0
+    # How long a question about handed-over entries waits for the names of vaults and members.
+    name_lookup_seconds: float = 5.0
 
     def __post_init__(self) -> None:
         for name in ("strict_verification", "auto_grant", "allow_file_key_store"):
@@ -2089,7 +2091,7 @@ class VaultConfig:
         for name in (
             "approval_poll_initial_seconds", "approval_poll_max_seconds",
             "request_timeout_seconds", "binding_read_backoff_seconds",
-            "identity_confirmation_check_seconds",
+            "identity_confirmation_check_seconds", "name_lookup_seconds",
         ):
             value = getattr(self, name)
             if type(value) not in (int, float) or not 0 < value < float("inf"):

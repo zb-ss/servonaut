@@ -14,6 +14,8 @@ from servonaut.services.redaction_service import RedactionService
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.reported_holder import saved_under
 
+from servonaut.services.format2_switch import release_switch
+from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _OnboardingService, _StyledVaultHost
 
@@ -50,7 +52,7 @@ async def test_the_status_line_and_inspector_explain_an_unopenable_personal_vaul
         assert "Your personal vault cannot be opened any more" in _text(screen, "#vault_status")
         facts = _text(screen, "#vault_inspector_facts")
         assert "State: cannot be opened" in facts
-        assert "no device and no recovery key holds its key" in facts
+        assert f"no device and no {'vault ' if SWITCHED_ON else ''}recovery key holds its key" in facts
         assert "choose Start over on the Vault screen" in facts
 
 
@@ -120,6 +122,29 @@ async def test_losing_every_device_asks_with_the_devices_first_and_gives_that_re
 
 
 @pytest.mark.asyncio
+async def test_the_buttons_of_a_lost_identity_leave_the_screen_together_while_work_runs() -> None:
+    class _Away(_OnboardingService):
+        async def status(self):
+            devices = [{"name": "laptop", "status": "active", "last_seen_at": "2026-01-02T10:00:00Z"}]
+            return {"remote": {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": devices},
+                    "local_identity": None, "fingerprint": None}
+
+    app = _StyledVaultHost(_Away())
+    async with app.run_test(size=(100, 30)) as pilot:
+        await wait_until(lambda: getattr(app.screen, "_identity_state", "") == "remote_identity"
+                         and not app.screen._busy_work)
+        screen = app.screen
+        buttons = [screen.query_one(f"#vault_{name}", Button) for name in ("recover", "add_device", "lost_devices")]
+        await wait_until(lambda: all(button.display for button in buttons))
+
+        async with screen._busy("Working…"):
+            await wait_until(lambda: not buttons[0].display)
+            assert [button.display for button in buttons] == [False, False, False]
+
+        await wait_until(lambda: all(button.display and not button.disabled for button in buttons))
+
+
+@pytest.mark.asyncio
 async def test_listing_items_explains_instead_of_reading_the_vault() -> None:
     service = _OnboardingService(vaults=[_personal("escrow")])
     app = _StyledVaultHost(service)
@@ -154,7 +179,8 @@ async def test_a_team_owner_reads_who_holds_the_key_with_names_shown_literally()
         screen = await _loaded(app, pilot)
 
         status = _text(screen, "#vault_status")
-        assert 'team vault "Platform [team]"' in status
+        named = "“Platform [team]”" if release_switch().ready else '"Platform [team]"'
+        assert f"team vault {named}" in status
         assert "Make Dana [bold]Example an admin of the team." in status
         assert "approve your own earlier vault identity" in status
         assert "Dana [bold]Example needs a device that still works" in status
@@ -185,7 +211,9 @@ async def test_a_personal_vault_with_a_grant_can_still_be_closed() -> None:
     async with app.run_test(size=(100, 30)) as pilot:
         screen = await _loaded(app, pilot)
 
-        assert "State: cannot be opened" in _text(screen, "#vault_inspector_facts")
+        # The newer format has name and state on one line of a narrow screen.
+        state = "Personal · cannot be opened" if release_switch().ready else "State: cannot be opened"
+        assert state in _text(screen, "#vault_inspector_facts")
         screen.action_items()
         await pilot.pause()
 
@@ -204,7 +232,8 @@ async def test_a_reported_key_holder_is_named_as_the_way_back(size) -> None:
 
         status = _text(screen, "#vault_status")
         assert "Dana [bold]Example still can, but their vault identity was reported" in status
-        assert "Nobody there may reset it yet" in status and "vault rotate --vault" in status
+        assert "Nobody there may reset it yet" in status
+        assert ("choose Change vault key right away" if SWITCHED_ON else "vault rotate --vault") in status
 
 
 @pytest.mark.asyncio
@@ -376,10 +405,12 @@ async def test_demo_mode_hides_the_vault_name_in_the_due_key_change(size) -> Non
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role, says", [
-    ("owner", "must be changed (Rotate vault key)"), ("member", "Ask an owner or admin"),
+    ("owner", f"must be changed ({'Change' if SWITCHED_ON else 'Rotate'} vault key)"),
+    ("member", "Ask an owner or admin"),
 ])
 async def test_a_key_change_the_service_asks_for_is_said(role, says) -> None:
-    row = {**_team(), "my_role": role, "rotation": {"required": True}}
+    row = {**_team(), "my_role": role, "rotation": {"required": True},
+           "my_grant": {"version": 1}, "access_recovery": None}
     app = _StyledVaultHost(_OnboardingService(vaults=[row]))
     async with app.run_test(size=_SIZES[0]) as pilot:
         screen = await _loaded(app, pilot)

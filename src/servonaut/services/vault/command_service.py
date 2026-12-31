@@ -10,6 +10,7 @@ import asyncio
 import base64
 import contextlib
 import datetime as datetime_module
+import functools
 import hmac
 import inspect
 import logging
@@ -22,9 +23,9 @@ import shlex
 import stat
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence, TypeVar
 
 from servonaut.config.manager import ConfigManager
 from servonaut.services.api_client import APIClient
@@ -34,12 +35,23 @@ from servonaut.services.retry_after import retry_after_seconds
 from servonaut.services.team_service import TeamService
 from servonaut.utils.validation import ValidationError
 
-from . import crypto
+from .newer_vault import recovered_elsewhere
+from .chain import OwnIdentity, VaultRefused
+from .identity_keys import OwnRecord, check_own_record
+from .display import NumberNoted
+from .identity_approval import shown_of
+from . import crypto, newer_grants, safety_numbers, upgrade
+from .identity_map import identities_of
 from .app_keys import AppKeyItems, PersonalVaultNeedsUpdate, PersonalVaultUnopenable
-from .app_update import needs_app_update, update_needed_message, vault_called
+from .app_update import client_switch, needs_app_update, update_needed_message, vault_called
+from .device_approval import DeviceRefused
+from .pending_reset import pending_reset, with_reset_device
+from .device_approver import NOT_CONFIRMED_CODE, Approver
+from .device_flow2 import NewComputer
 from .auto_bind import is_personal_server
 from .binding_reads import BindingReadsPaused, PersonalBindingReads
 from .bindings import BindingDestinationChangedError, VaultBindingService
+from .chain import FORMAT_TWO, VerifiedChain
 from .ca_certificates import certificate_entry, is_revocable, login_labels, member_names, server_names
 from .ca_client import CertificateAuthorityClient
 from .ca_pins import CaPinMismatchError, CaPins
@@ -47,23 +59,29 @@ from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, 
 from .display import (
     IdentityApprovalRequest,
     key_change_not_allowed,
+    key_change_notes,
     key_change_required,
     may_change_vault_key,
     own_identity_reported,
     shown_text,
     terminal_safe,
+    vault_owner_label,
     vault_key_rotated_first,
 )
 from .errors import (
+    NEWER_KEY_OLDER_VAULT,
     PERSONAL_HAS_NO_RECOVERY_KEY,
     PERSONAL_RECOVERY_KEY_NOT_YET,
+    RECOVERY_KEYS_NOT_CHECKABLE,
     StartOverRefused,
+    VaultAppUpdateNeeded,
     recovery_needs_second_factor,
     APP_KEY_NOT_SHOWN,
     DeviceReportError,
     NO_LOCAL_IDENTITY,
     RECOVERY_KEY_NOT_A_KEY,
     RECOVERY_KEY_NOT_THIS_IDENTITY,
+    ESCROW_KEY_NOT_REGISTERED,
     RECOVERY_KEY_TYPO,
     SERVER_MOVED_SINCE_BINDING,
     VAULT_ROTATION_FAILED,
@@ -81,7 +99,6 @@ from .errors import (
     VaultDuplicateKey,
     VaultKeyInUse,
     VaultRecoveryNotConfirmed,
-    VaultAppUpdateNeeded,
     VaultDeviceRejected,
     VaultUserError,
     keys_of_another_account,
@@ -91,13 +108,22 @@ from .errors import (
 )
 from .grant_processor import GrantProcessor, describe_run
 from .identity_review import IdentityReview, RunAnswers
-from .identity_client import IdentityClient, NoLocalIdentityError, RecoveryKeyMismatchError, device_platform
+from .identity_client import (
+    IdentityClient, IdentityProtocolError, NoLocalIdentityError, RecoveryKeyMismatchError, ResetDeviceGoneError,
+    device_platform, platform_value,
+)
 from .identity_store import IDENTITY_EXISTS, IdentityStore, IdentityStoreError, home_relative
-from .recovery_keys import check_label, grant_recovery_keys, keys_needing_grant
-from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name
+from . import recovery_key_admin
+from . import recovery_reminder, recovery_setup
+from .recovery_keys import ShownRecoveryKey, check_label, grant_recovery_keys, keys_needing_grant
+from .removed_keys import RecoveryKeyAnswer
+from . import key_change_items, newer_items
+from .items import APP_KEY_TYPES, ITEM_TYPES, VaultItemService, clean_item_name, one_run_of_removals
+from .key_change_questions import KeyChangeAnswer
 from .local_state import LocalStateError, VaultLocalState
-from . import background, onboarding
-from .removal import StartOverFlow, recovery_key_labels
+from . import background, onboarding, reset_device, reset_wait
+from . import recovery_read, recovery_use
+from .removal import StartOverFlow, recovery_key_labels, seen_gone_in_this_run
 from .start_over import (
     StartOverConfirmation,
     StartOverResult,
@@ -115,16 +141,24 @@ from .reset_impact import ResetImpact
 from .roster_pins import RosterPins
 from .reported_holder import saved_under
 from .state_lock import StateLockError
+from .newer_items import VaultItemRefused
+from .own_keys import OwnKeys, OwnKeysResult
+from .removed_keys import may_remove, short_id
 from .rotation import RotationService, listed_member_name, signer_advice
+from .rotation2 import noted_still_listed
+from ..format2_switch import switch_of
 from .provider import ServonautVaultProvider
 from .ssh_agent import PrivateSshAgent
 from .team_vault_client import (
     TeamVaultClient,
+    VaultChangedMeanwhileError,
     VaultIdentityApprovalNeeded,
+    VaultRecoveryUnfinished,
     VaultRotationBlockedError,
     VaultIdentityMissingError,
     VaultItemNotTrustedError,
     VaultItemSignerNotApproved,
+    VaultKeyReportedError,
     VaultStateError,
     _positive_int,
     _uuid,
@@ -139,6 +173,10 @@ from .vault_runs import ends_the_requests, failed_run, stops_every_vault
 
 logger = logging.getLogger(__name__)
 
+#: Kept in a member's row until it is handed out, never part of --json.
+_NUMBER_NOTE = "number_note"
+_T = TypeVar("_T")
+
 # Why a vault listed as personal can fail its check; other errors are not about the vault.
 _PERSONAL_ROW_FAULTS = (
     ClientUpdateRequiredError, crypto.IntegrityError, crypto.VaultCryptoError, KeyError, TypeError, ValueError,
@@ -149,6 +187,8 @@ _CAP_OWN_SERVER_TEAM_KEYS = "own_server_team_keys"
 _CAP_DELETE_REFUSES_BOUND = "delete_refuses_bound"
 _USAGE_BATCH = 500
 
+RESET_ALREADY_WAITS = (
+    "a reset of your vault identity is already waiting here: confirm or cancel it with the link in the e-mail")
 BREAK_GLASS_NOT_RECORDED = (
     "the logins were reported, but this computer could not record that; a later scan may report them again"
 )
@@ -303,6 +343,10 @@ class PendingIdentityReset:
 
     replacement: Any
     expires_at: str
+    #: Confirmations in a row that could not be used.
+    unusable: int = 0
+    #: Polls in a row past the deadline that read nothing.
+    unread: int = 0
 
 
 def _check_recovery_key(value: str) -> None:
@@ -310,7 +354,7 @@ def _check_recovery_key(value: str) -> None:
     try:
         crypto.parse_recovery_key(value)
     except crypto.VaultCryptoError as exc:
-        if not value.strip().upper().startswith("SVRK1-"):
+        if not crypto.normalize_recovery_key(value).startswith("SVRK1-"):
             raise VaultUserError(RECOVERY_KEY_NOT_A_KEY) from exc
         raise VaultUserError(RECOVERY_KEY_TYPO) from exc
 
@@ -330,7 +374,9 @@ def _after_key_change(key_change: Mapping[str, Any] | None) -> Iterator[None]:
             raise
         changed = vault_key_rotated_first({
             "vault_key_rotated": True, "members_skipped": key_change.get("skipped"),
-            "reported_recovery_keys": key_change.get("reported_recovery_keys")})
+            "first_recipients": key_change.get("first_recipients"),
+            "reported_recovery_keys": key_change.get("reported_recovery_keys"),
+            "recovery_key_change_notes": key_change_notes(key_change)})
         raise VaultUserError(f"{vault_failure_reason(exc).rstrip('.')}. {changed}") from exc
 
 
@@ -353,6 +399,39 @@ class KeyDeletion:
     error: Exception | None = None  # why it was kept: VaultKeyInUse, VaultUserError or another failure
 
 
+class _KeyChangeAnswers:
+    """What the key changes of one run ask, and the answers, each for one vault and one thing."""
+
+    def __init__(self, ask: Callable[[Any], Any]) -> None:
+        self._ask = ask
+        self._answers: dict[tuple[str, tuple[object, ...]], Any] = {}
+        self._labels: dict[str, str] = {}
+        #: Set where the run goes over several vaults: every question then names its vault.
+        self.name_the_vault = False
+
+    def seen(self, vault: Mapping[str, Any]) -> None:
+        vault_id = str(vault.get("vault_id"))
+        self._labels[vault_id] = (
+            f"In {vault_owner_label({'vault': vault})} (id {terminal_safe(vault_id)}):")
+
+    def for_vault(self, vault_id: str) -> Callable[[Any], Any]:
+        """The callback for a key change of this vault; a change tried again asks no answered thing twice."""
+        async def ask(question: Any) -> Any:
+            key = (vault_id, question.about)
+            if question.about and key in self._answers:
+                return self._answers[key]
+            if self.name_the_vault:
+                line = self._labels.get(vault_id, f"In the vault {terminal_safe(vault_id)}:")
+                question = replace(question, lines=(line, *question.lines))
+            answered = self._ask(question)
+            answer = await answered if inspect.isawaitable(answered) else answered
+            if question.about:
+                self._answers[key] = answer
+            return answer
+
+        return ask
+
+
 class _ApprovalCounter:
     """Wrap an approval callback, count the identities it approved and share this run's answers.
 
@@ -366,13 +445,29 @@ class _ApprovalCounter:
 
     _REVIEW_COVERS = frozenset({"granted", "identity_changed"})
 
-    def __init__(self, selected: Any) -> None:
+    def __init__(self, selected: Any, key_change: Any = None) -> None:
         self._selected = selected
+        #: What a key change of this run is handed; empty where nobody is asked about items.
+        self.key_change = None if key_change is None else _KeyChangeAnswers(key_change)
         self.changed_approved = 0
+        #: Sentences about recovery keys, said once: marked only when the run is handed over.
+        self.untold: list[tuple[str, list[str]]] = []
         self.answers = RunAnswers()
         self.vault_id = ""
         # Why the service refuses this identity's recovery key grants, once it did.
         self.recovery_refusal: str | None = None
+        #: Why the vault of this run entry could not be read again after its key was changed.
+        self.unread: Exception | None = None
+
+    @property
+    def unattended(self) -> bool:
+        """The app's own run: nobody started it, and nobody is shown what it has to say."""
+        return self._selected is None
+
+    def rotating(self, vault_id: str) -> dict[str, Any]:
+        """What a key change of this vault is handed beside the vault itself."""
+        asked = {} if self.key_change is None else {"ask": self.key_change.for_vault(vault_id)}
+        return {**asked, "unattended": True} if self.unattended else asked
 
     async def __call__(self, entry: Mapping[str, Any], safety_number: str, changed: bool) -> Any:
         recipient = None if isinstance(entry, IdentityApprovalRequest) or not isinstance(entry, Mapping) else entry.get("identity")
@@ -405,6 +500,8 @@ async def _process_vault_grants(
     blocked: dict[str, VaultRotationBlockedError],
 ) -> dict[str, Any]:
     approvals.vault_id = str(vault.get("vault_id"))
+    if approvals.key_change is not None:
+        approvals.key_change.seen(vault)
     approved: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
     blockers = service.vaults.access_blockers(vault)
@@ -438,47 +535,94 @@ async def _process_vault_grants(
     outcome = await service.identity_review.review(vault, rest, ask, approvals.answers)
     approved += outcome["approved"]
     waiting = outcome["pending"]
-    reported_items = None
+    reported_items = earlier_change = keys_line = unnamed = None
+    key_notes: list[str] = []
+    held = False
+    first: list[Any] | None = None
     rotation = vault.get("rotation", {})
-    left_out: list[Any] = []
     reported_keys: list[Any] = []
+    left_out: list[Any] = []
     rotated_now = False
+    unread: Exception | None = None
     if (
-        is_administrator and isinstance(rotation, Mapping) and rotation.get("required") is True
-        and may_change_vault_key(vault)
+        is_administrator and may_change_vault_key(vault)
+        and ((isinstance(rotation, Mapping) and rotation.get("required") is True)
+             or await _owes_removal_change(service, vault)
+             or recovery_use.key_change_owed(service.vaults, vault))
     ):
         try:
             taken = service.vaults.key_change_due(str(vault["vault_id"])) is True
-            rotated = await service.rotation.rotate(str(vault["vault_id"]))
+            rotated = await service.rotation.rotate(str(vault["vault_id"]), **approvals.rotating(str(vault["vault_id"])))
             left_out = (rotated or {}).get("skipped") or []
             reported_keys = (rotated or {}).get("reported_recovery_keys") or []
             rotated_now = True
-            if taken:
-                reported_items = rotated.get("reported_items_note")
+            reported_items = (rotated or {}).get("reported_items_note")
+            earlier_change = (rotated or {}).get("earlier_change")
+            keys_line = (rotated or {}).get("recovery_keys_line")
+            key_notes = key_change_notes(rotated)
+            unnamed = (rotated or {}).get("unnamed_holders_note")
+            first = (rotated or {}).get("first_recipients")
+            newer_rule = key_change_items.switched_on(service.vaults)
+            if taken or newer_rule:
                 # The rest of this run must not use the key that was just replaced.
-                vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
+                try:
+                    vault = await service.vaults.fetch_vault(str(vault["vault_id"]))
+                except Exception as exc:
+                    if not newer_rule:
+                        raise
+                    # The change stands and is still said; only the rest of this vault's part is left.
+                    unread = approvals.unread = exc
+                    grant_flow, held = False, True
+                else:
+                    is_administrator = vault.get("my_role") in {"owner", "admin"}
+                    grant_flow = grant_flow and is_administrator and vault.get("permissions", {}).get("grant") is True
         except VaultRotationBlockedError as exc:
             exc.vault_id = str(vault["vault_id"])
             blocked[exc.vault_id] = exc
+            if isinstance(exc, recovery_use.VaultNoItemOpensError):  # nobody is given that key
+                grant_flow, held = False, True
+    if not approvals.unattended and _verified_newer(service.vaults, str(vault.get("vault_id"))):
+        key_notes += _recognised(service.vaults, str(vault["vault_id"]))
     if grant_flow:
         run = await service.grants.process_auto_grants(vault, approval=ask)
     else:
         run = describe_run({"accepted": [], "skipped": [], "pending_confirmation": []}, vault)
     # A rotation of this run says whom it left out, also when no grants were processed.
     run["skipped"] = [*(run.get("skipped") or []), *(row for row in left_out if row not in (run.get("skipped") or []))]
-    recovery = await _catch_up_recovery_keys(service, vault, approvals, reread=rotated_now)
+    recovery = {} if held else await _catch_up_recovery_keys(service, vault, approvals, reread=rotated_now)
     run.update(recovery)
     # Set here, never taken from a service response, so what people are told is this client's own finding.
     run.pop("vault_failed", None)
     run.pop("reported_items_note", None)
+    run.pop("earlier_change", None)
     run.pop("rotation_not_allowed", None)
+    run.pop("recovery_keys_line", None)
+    run.pop("recovery_key_change_notes", None)
+    run.pop("unnamed_holders_note", None)
+    run.pop("reported_recovery_keys", None)
+    run.pop("first_recipients", None)
+    if unread is not None:
+        run["access_counts"] = {}  # nobody was looked at after the change
+        run["vault_failed"] = {**failed_run(vault, unread)["vault_failed"], "key_changed": True}
+    if first is not None:
+        run["first_recipients"] = first
+    if reported_keys:
+        run["reported_recovery_keys"] = reported_keys
+    if unnamed:
+        run["unnamed_holders_note"] = unnamed
+    if keys_line:
+        run["recovery_keys_line"] = keys_line
+    if key_notes:
+        run["recovery_key_change_notes"] = key_notes
     if is_administrator and key_change_required(vault) and not may_change_vault_key(vault):
         run["rotation_not_allowed"] = key_change_not_allowed(vault, reported=_own_reported(service, vault))
     if reported_items:
         run["reported_items_note"] = reported_items
-    run.pop("reported_recovery_keys", None)
-    if reported_keys:
-        run["reported_recovery_keys"] = reported_keys
+    # A change whose answer was lost, settled by one of this run's reads.
+    take = getattr(service.vaults, "take_earlier_change", None)
+    earlier_change = earlier_change or (take(str(vault["vault_id"])) if callable(take) else None)
+    if isinstance(earlier_change, str):
+        run["earlier_change"] = earlier_change
     run["identity_approvals"] = {"approved": approved, "pending": waiting}
     run["vault_blocked"] = False
     run["grants_processed"] = bool(grant_flow)
@@ -490,6 +634,22 @@ def _own_reported(service: Any, vault: Mapping[str, Any]) -> bool:
     return own_identity_reported(vault, getattr(local, "user_id", None))
 
 
+def _recognised(vaults: Any, vault_id: str) -> list[str]:
+    """What a recovery recognised and nobody has been shown yet."""
+    try:
+        return recovery_use.take_recognised(vaults, vault_id)
+    except Exception as exc:  # noqa: BLE001 - it stays noted and the next run says it
+        logger.info("What a recovery recognised is not said yet (%s)", type(exc).__name__)
+        return []
+
+
+def _verified_newer(vaults: Any, vault_id: str) -> bool:
+    """Whether the last read of this vault verified it as one of the newer format."""
+    read = getattr(vaults, "newer_chain", None)
+    chain = None if read is None else read(vault_id)
+    return isinstance(chain, VerifiedChain) and chain.format == FORMAT_TWO
+
+
 async def _catch_up_recovery_keys(
     service: Any, vault: Mapping[str, Any], approvals: _ApprovalCounter, *, reread: bool,
 ) -> dict[str, Any]:
@@ -498,15 +658,22 @@ async def _catch_up_recovery_keys(
     Returns what the run has to say about it: nothing unless a key got access
     now or still cannot open the vault.
     """
-    if not vault.get("escrow") or approvals.recovery_refusal is not None:
+    newer = _verified_newer(service.vaults, str(vault.get("vault_id")))
+    if not (vault.get("escrow") or newer) or approvals.recovery_refusal is not None:
         return {}
     # The service refuses a request of recovery keys only from such an identity.
-    if _own_reported(service, vault):
-        return {}
+    # For the newer format the same test as the reminder's: every listing that gets nothing sealed.
+    if _own_reported(service, vault) or (
+            newer and str(current_identity(service.store).identity_id) in service.vaults.roster.gone(vault)):
+        kept = recovery_setup.waiting_for_identity(service.vaults, str(vault["vault_id"])) if newer else []
+        return {"recovery_key_notes": kept} if kept else {}
     # Said by the key change that is due; nothing is sealed with the old key.
     if service.vaults.key_change_due(str(vault["vault_id"])) is True:
         return {}
     try:
+        if newer:  # only the keys made and kept on this computer
+            return await recovery_setup.finish_noted(
+                service.vaults, str(vault["vault_id"]), approvals.untold, take_back=not approvals.unattended)
         if reread:
             vault = await service.vaults.get_vault(str(vault["vault_id"]))
         identity = current_identity(service.store)
@@ -557,7 +724,7 @@ async def _run_vaults(
             continue
         run, failure = await _run_vault(service, row, ask, approvals, blocked)
         runs.append(run)
-        if failure is not None and ends_the_requests(failure):
+        if failure is not None and (ends_the_requests(failure) or stops_every_vault(failure)):
             stopped = failure
     return runs, stopped
 
@@ -570,21 +737,44 @@ async def _run_vault(
     vault = row
     try:
         vault = await service.vaults.fetch_vault(row["vault_id"])
-        return await _process_vault_grants(service, vault, ask, approvals, blocked), None
+        run = await _process_vault_grants(service, vault, ask, approvals, blocked)
+        failure, approvals.unread = approvals.unread, None
+        return run, failure
     except Exception as exc:
         if stops_every_vault(exc) or service.store.identity is None:
             raise
         return failed_run(vault, exc), exc
 
 
+async def _owes_removal_change(service: Any, vault: Mapping[str, Any]) -> bool:
+    """Whether this run finishes a change owed for a removal made here.
+
+    Only the owner's run does, and only once the removed key is seen gone.
+    """
+    owed = getattr(service.vaults, "removal_change_owed", None)
+    if owed is None or not may_remove(vault) or owed(str(vault["vault_id"])) is not True:
+        return False
+    fresh = await service.vaults.get_vault(str(vault["vault_id"]))
+    return not noted_still_listed(service.vaults, fresh, service.vaults._signed_in_user())
+
+
 async def _retry_blocked_rotations(
     service: Any, runs: list[dict[str, Any]], blocked: dict[str, VaultRotationBlockedError],
     *, every_vault: bool,
+    rotating: Callable[[str], Mapping[str, Any]],
 ) -> None:
     """Retry refused rotations after an approval; approving a changed identity can clear a refusal."""
     for blocked_id in list(blocked):
         try:
-            rotated = await service.rotation.rotate(blocked_id)
+            rotated = await service.rotation.rotate(blocked_id, **rotating(blocked_id))
+            said = {key: (rotated or {}).get(key)
+                    for key in ("recovery_keys_line", "unnamed_holders_note", "first_recipients",
+                                "reported_items_note", "earlier_change")}
+            for run in runs:
+                if str((run.get("vault") or {}).get("vault_id")) == blocked_id:
+                    run.update({key: line for key, line in said.items() if line is not None})
+                    if notes := [*(run.get("recovery_key_change_notes") or ()), *key_change_notes(rotated)]:
+                        run["recovery_key_change_notes"] = notes
         except VaultRotationBlockedError as exc:
             exc.vault_id = blocked_id
             blocked[blocked_id] = exc
@@ -624,6 +814,15 @@ def _may_be_closed_vault(exc: BaseException) -> bool:
     return isinstance(exc, crypto.UnknownSignerError)
 
 
+def _explains_closed(command: Callable[..., Awaitable[_T]]) -> Callable[..., Awaitable[_T]]:
+    """Say of a closed personal vault what the pickers say, where the command fails on it."""
+    @functools.wraps(command)
+    async def explained(self: VaultCommandService, *, vault_id: str, **given: Any) -> _T:
+        async with self._explaining_closed(vault_id):
+            return await command(self, vault_id=vault_id, **given)
+    return explained
+
+
 def _key_file_owner(facade: Any) -> int | None:
     """The account of the key file on this computer, when that can be read."""
     read = getattr(getattr(facade, "store", None), "stored_user_id", None)
@@ -634,6 +833,9 @@ def _missing_identity_reason(store: Any) -> str:
     """Why no identity is unlocked, as the store words it."""
     reason = getattr(store, "missing_identity_reason", None)
     return reason() if callable(reason) else NO_LOCAL_IDENTITY
+
+
+_ALREADY_OPEN = "You can already open this vault; no recovery is needed."
 
 
 class VaultCommandService:
@@ -671,6 +873,22 @@ class VaultCommandService:
         self.app_keys = AppKeyItems(self.vaults, self.items, self.can_create_personal_vault)
         self.grants = GrantProcessor(self.vaults, strict_verification=settings.strict_verification)
         self.identity_review = IdentityReview(self.vaults)
+        self.own_keys = OwnKeys(switch_of(api), api, self.identity, self.store, self.state)
+        self.identity.observer = self.own_keys.observe
+        self.vaults.own_keys = self.own_keys
+        self.new_computer = NewComputer(
+            switch_of(api), api, self.identity, self.store, self.state,
+            user_id=self._user_id, account=lambda: auth.user_id,
+            timeout=settings.request_timeout_seconds, first_pause=settings.approval_poll_initial_seconds,
+            longest_pause=settings.approval_poll_max_seconds,
+            stored=self._remember_local_custody, removed=self._forget_local_custody,
+        )
+        self.approver = Approver(
+            switch_of(api), api, self.identity, self.store, self.state,
+            timeout=settings.request_timeout_seconds)
+        if switch_of(api).ready:
+            api.before_signed = self.new_computer.before_signed
+            api.after_signed = self.new_computer.after_signed
         self.rotation = RotationService(self.vaults, self.items, strict_verification=settings.strict_verification)
         self.bindings = VaultBindingService(api, self.vaults)
         # The user's own servers' bindings, reused briefly and paused after a refusal.
@@ -696,6 +914,9 @@ class VaultCommandService:
         # Bumped by every own-server binding made here (see binding_generation).
         self._binding_generation = 0
         self._pending_identity_reset: PendingIdentityReset | None = None
+        self._reset_requesting = self._recovering = False
+        #: Whether this service revoked the unused device of a reset, for the command to say.
+        self.retired_unused_device = False
         self._unlock_listeners: list[Callable[[], Any]] = []
         self._removal_listeners: list[Callable[[int], Any]] = []
         # The identity object last announced to the listeners: a new object means a new unlock.
@@ -785,7 +1006,7 @@ class VaultCommandService:
         return self.state.load().get("identity_pins", {})
 
     def _update_pins(self, change: Callable[[dict[str, str]], None]) -> None:
-        self.state.update(lambda state: change(state.setdefault("identity_pins", {})))
+        self.state.update_identities(lambda state: change(state.setdefault("identity_pins", {})))
 
     async def _user_id(self) -> int:
         value = self.auth.user_id
@@ -798,6 +1019,9 @@ class VaultCommandService:
     async def status(self) -> dict[str, Any]:
         remote = await self.identity.status()
         local = self.store.identity
+        here = getattr(self, "identity_already_here", None)
+        if local is None and here is not None and await here(remote):
+            local = self.store.identity
         fingerprint = local.fingerprint if local else None
         return {
             "fingerprint": fingerprint, "remote": remote, "local_identity": fingerprint,
@@ -826,7 +1050,7 @@ class VaultCommandService:
             # Without the account id the marker cannot be attributed: say nothing.
             account_id = self.auth.user_id
             return account_id is not None and marker.get("user_id") == account_id
-        return bool(state.get("vault_heads"))
+        return bool(state.get("vault_heads") or state.get("vault_heads_v2"))
 
     def _remember_local_custody(self) -> None:
         """Record that this computer holds the unlocked identity (public ids only)."""
@@ -839,6 +1063,18 @@ class VaultCommandService:
             self.state.update(lambda state: state.update(local_custody=marker))
         except Exception:  # noqa: BLE001 — only a hint for a later message; never block vault use
             logger.debug("Could not record local vault custody", exc_info=True)
+
+    def _forget_local_custody(self, device_id: str) -> None:
+        """The keys of *device_id* were deleted on purpose: do not report them as missing."""
+        def forget(state: dict[str, Any]) -> None:
+            marker = state.get("local_custody")
+            if isinstance(marker, Mapping) and marker.get("device_id") == device_id:
+                del state["local_custody"]
+
+        try:
+            self.state.update(forget)
+        except Exception:  # noqa: BLE001 — only a hint for a later message
+            logger.debug("Could not forget the local vault custody note", exc_info=True)
 
     def add_unlock_listener(self, listener: Callable[[], Any]) -> None:
         """Call *listener* (no arguments) each time this facade goes from locked to unlocked.
@@ -868,12 +1104,15 @@ class VaultCommandService:
 
     def forget_removed_vault(
         self, vault_id: str, user_id: int, *, memory_key_retired: bool | None = None,
+        keep_records: bool = False,
     ) -> None:
         """Drop what this process and computer remember of a personal vault that is gone.
 
         *memory_key_retired* is the service's word; None when its answer was lost.
+        With *keep_records* the stored ones stay, to be dropped at a later start.
         """
-        self.state.forget_vault(vault_id)
+        if not keep_records:
+            self.state.forget_vault(vault_id)
         for key in [key for key in self._key_names if key[0] == vault_id]:
             del self._key_names[key]
         for name, reference in list(self._secret_references.items()):
@@ -904,7 +1143,12 @@ class VaultCommandService:
     def start_over_unsettled(self) -> bool:
         """Whether this computer notes a removal that got no answer; asks the service nothing."""
         held = self.store.identity
-        return held is not None and self.state.start_over_note(held.user_id) is not None
+        note = None if held is None else self.state.start_over_note(held.user_id)
+        return note is not None and not seen_gone_in_this_run(note)
+
+    async def start_over_owes_finishing(self) -> bool:
+        """Whether an earlier removal has still to be finished on this computer; changes nothing."""
+        return await StartOverFlow(self).owes_finishing()
 
     async def finish_pending_start_over(self) -> StartOverResult | None:
         """Finish on this computer a removal whose answer never arrived; None when there is nothing to do."""
@@ -921,16 +1165,50 @@ class VaultCommandService:
                 return dict(row)
         return None
 
+    def recovery_key_unwanted(self, vault_id: str) -> bool:
+        """Whether the person said on this computer that the vault stays without a recovery key."""
+        return key_change_items.switched_on(self.vaults) and self.state.recovery_key_unwanted(vault_id)
+
+    def recovery_waiting(self, vault_id: str) -> bool:
+        """Whether a recovery of this vault still waits for its key change; asks the service nothing."""
+        return key_change_items.switched_on(self.vaults) and self.vaults.recovery_waiting(vault_id)
+
+    async def recovery_notice(self, vault_id: str) -> list[str]:
+        """What to say before a recovery key of the newer format is typed; raises where it cannot help."""
+        try:
+            vault = await self.vaults.get_vault(vault_id)
+        except recovery_read.STOPS:
+            if self.vaults.stopped_read(vault_id) is None:
+                raise  # not a read a recovery can ask about
+        else:
+            if isinstance(vault, Mapping) and self._opens_already(vault_id, vault):
+                raise VaultUserError(_ALREADY_OPEN)
+            if not _verified_newer(self.vaults, vault_id):
+                return []
+        return await recovery_use.notice(self.vaults, vault_id)
+
+    def _opens_already(self, vault_id: str, vault: Mapping[str, Any]) -> bool:
+        """Whether there is nothing to recover: the current key is ours and no recovery is unfinished."""
+        me = getattr(getattr(self.store, "identity", None), "identity_id", None)
+        if recovered_elsewhere(vault, me):  # recovered on another computer, the key change still owed
+            return False
+        grant = vault.get("my_grant")
+        return (isinstance(grant, Mapping) and grant.get("version") is not None
+                and grant.get("version") == vault.get("current_version")
+                and not self.recovery_waiting(vault_id))
+
     async def escrow_recovery_refusal(self, vault_id: str) -> str | None:
-        """Why the vault recovery key cannot open this personal vault yet; None when it can be tried.
+        """Why a vault recovery key is not asked for; None when it can be tried.
 
         A personal vault signed by another identity than the one on this computer
         cannot be verified here. The vault is only read, never trusted: the
         recovery itself verifies it.
         """
         vault = await self.vaults.fetch_vault(vault_id)
-        if needs_app_update(vault):
+        if needs_app_update(vault, client_switch(self.vaults)):
             raise _update_needed(vault)  # nothing here says what such a vault holds
+        if self._opens_already(vault_id, vault):
+            return _ALREADY_OPEN
         if vault.get("kind") != "personal" or not self.items.is_own_personal_vault(vault):
             return None
         versions = vault.get("versions")
@@ -1000,6 +1278,11 @@ class VaultCommandService:
             raise VaultStateError("vault agent key TTL must be a positive integer")
         return value
 
+    @property
+    def name_lookup_seconds(self) -> float:
+        """How long a question may wait for the names it would show."""
+        return float(self.config.vault.name_lookup_seconds)
+
     def approval_poll_delay(self, attempt: int) -> float:
         """Return the configured 2→10-style exponential backoff for device UI."""
         if isinstance(attempt, bool) or not isinstance(attempt, int) or attempt < 0:
@@ -1046,6 +1329,12 @@ class VaultCommandService:
         if any(row.get("device_id") == device_id for row in self._device_pending_events):
             return
         self._device_pending_events.append(dict(device))
+
+    async def check_own_keys(self, *, after_command: bool = False) -> OwnKeysResult:
+        """Compare and, if due, publish our newer keys; only for an unlocked identity.  Never raises."""
+        if self.new_computer is not None:
+            await self.new_computer.confirm_owed(retry=not after_command)
+        return await self.own_keys.check()
 
     async def discover(self) -> bool:
         """Feature-detect vault support without masking authentication failures."""
@@ -1114,7 +1403,7 @@ class VaultCommandService:
             device_id = data.get("device_id")
             if not isinstance(device_id, str):
                 return
-            devices = await self.identity.list_devices()
+            devices = await self.list_devices()  # the reset's own device is nobody's to approve
             device = next(
                 (row for row in devices if row.get("device_id") == device_id and row.get("status") == "pending"),
                 None,
@@ -1138,9 +1427,9 @@ class VaultCommandService:
             return
         try:
             vault = await self.vaults.get_vault(vault_id)
-        except VaultIdentityApprovalNeeded:
+        except VaultIdentityApprovalNeeded as exc:
             # Nothing is approved from a hint; say once that this vault waits.
-            background.log_blocked_vault(vault_id)
+            background.log_blocked_vault(vault_id, unfinished=isinstance(exc, VaultRecoveryUnfinished))
             return
         except Exception as exc:
             closed = await self._closed_reason(vault_id) if _may_be_closed_vault(exc) else None
@@ -1243,7 +1532,15 @@ class VaultCommandService:
         return await self.identity.confirm_identity()
 
     async def list_devices(self) -> list[dict[str, Any]]:
-        return await self.identity.list_devices()
+        devices = await self.identity.list_devices()
+        if not any(isinstance(row, Mapping) and row.get("status") == "pending" for row in devices):
+            return devices
+        try:  # the device list names no reset; only a waiting device can belong to one
+            status = await self.identity.status()
+        except Exception as exc:  # noqa: BLE001 - the list is shown as the service gave it
+            logger.debug("Could not ask whether a reset is waiting: %s", type(exc).__name__)
+            return devices
+        return with_reset_device(devices, status)
 
     async def revoke_device(self, *, device_id: str, reason: str) -> dict[str, Any]:
         """Report a device; a failure says whether it is still trusted (:class:`DeviceReportError`).
@@ -1299,10 +1596,36 @@ class VaultCommandService:
         self, *, recovery_key: str, device_name: str | None, platform: str | None,
     ) -> dict[str, Any]:
         """Restore an identity bundle into a freshly registered local device."""
+        self._recovering = True
+        try:
+            recovered = await self._recover(recovery_key=recovery_key, device_name=device_name, platform=platform)
+        finally:
+            self._recovering = False
+        pending, held = self._pending_identity_reset, self.store.identity
+        if pending is not None and held is not None and held.identity_id == pending.replacement.identity_id:
+            self._drop_waiting_reset()  # recovered into the reset's own identity: nothing left to wait for
+        await self.retire_unused_device()
+        return recovered
+
+    async def _recover(
+        self, *, recovery_key: str, device_name: str | None, platform: str | None,
+    ) -> dict[str, Any]:
         self._apply_key_store_setting()
         await self.refuse_other_account_keys()
         # A mistyped key is refused here, before a device is registered for it.
         _check_recovery_key(recovery_key)
+        if await self.identity_already_here():
+            held = self.store.identity
+            return {"already_here": True, "device": {"device_id": held.device.device_id},
+                    "fingerprint": held.fingerprint}
+        if self.new_computer is not None and await self.new_computer.can_recover():
+            try:
+                return await self.new_computer.recover(
+                    recovery_key=recovery_key, name=device_name or self.default_device_name(),
+                    platform=platform_value(platform or device_platform()), client="cli")
+            except (RecoveryKeyMismatchError, APIError) as exc:
+                self._explain_recovery(exc)
+                raise
         user_id = await self._user_id()
         self.store.check_can_keep_key(user_id)
         self.identity.begin_pending_device()
@@ -1326,16 +1649,25 @@ class VaultCommandService:
             # A wrong key or a failed request must not leave a device waiting at the
             # service, nor its keys in memory, for every attempt.
             await self.cancel_pending_device()
-            if isinstance(exc, RecoveryKeyMismatchError):
-                raise VaultUserError(RECOVERY_KEY_NOT_THIS_IDENTITY) from exc
-            if isinstance(exc, APIError) and exc.code == "mfa_required":
-                raise VaultUserError(recovery_needs_second_factor(exc.details)) from exc
+            self._explain_recovery(exc)
             raise
         self._remember_local_custody()
         local = self.store.identity
         return {"device": result.get("device", result), "fingerprint": local.fingerprint if local else None}
 
+    @staticmethod
+    def _explain_recovery(exc: BaseException) -> None:
+        """Say what a person can do about a refused recovery; else leave *exc*."""
+        if isinstance(exc, RecoveryKeyMismatchError):
+            raise VaultUserError(RECOVERY_KEY_NOT_THIS_IDENTITY) from exc
+        if isinstance(exc, APIError) and exc.code == "mfa_required":
+            raise VaultUserError(recovery_needs_second_factor(exc.details)) from exc
+
+    #: The approver's side of the newer format; see :class:`.device_approver.Approver`.
+    approver: Approver | None = None
     _shown_safety_number: str | None = None
+    #: A registration of the newer format; see :class:`.device_flow2.NewComputer`.
+    new_computer: NewComputer | None = None
 
     async def add_device(
         self, *, device_name: str | None, platform: str | None,
@@ -1348,6 +1680,13 @@ class VaultCommandService:
         """
         self._apply_key_store_setting()
         await self.refuse_other_account_keys()
+        started = None if self.new_computer is None else await self.new_computer.add(
+            name=device_name or self.default_device_name(),
+            platform=platform_value(platform or device_platform()), client="cli",
+        )
+        if started is not None:
+            self._approval_deadline(started["expires_at"])
+            return started
         user_id = await self._user_id()
         self.store.check_can_keep_key(user_id)
         pending = self.identity.begin_pending_device()
@@ -1365,6 +1704,9 @@ class VaultCommandService:
                 raise VaultStateError("pending-device registration response is malformed")
             expires_at = approval.get("expires_at")
             self._approval_deadline(expires_at)
+            # An install without the newer library may only be addable with the recovery key.
+            if switch_of(self.api).ready and registered.get("approval_possible") is not True:
+                raise DeviceRefused("approval_unavailable")
             return {
                 "device_id": pending.device.device_id,
                 "expires_at": expires_at,
@@ -1384,6 +1726,8 @@ class VaultCommandService:
         (``unreachable``) until its time limit; any other failure ends it.
         """
         deadline = self._approval_deadline(expires_at)
+        if self.new_computer is not None and self.new_computer.active:
+            return await self.new_computer.poll(identity=identity)
         try:
             approval = await self.identity.pending_approval_status()
             state = approval.get("state")
@@ -1417,10 +1761,29 @@ class VaultCommandService:
             answer["safety_number"] = self._shown_safety_number
         return answer
 
+    @property
+    def approves_once(self) -> bool:
+        """Whether a new computer's request can be challenged only once: the newer approval."""
+        return self.approver is not None and self.approver.active
+
+    @property
+    def asks_about_pins(self) -> bool:
+        """Whether finishing may hand entries to the person to decide."""
+        return self.new_computer is not None and self.new_computer.active
+
+    @property
+    def computer_keys_saved(self) -> str | None:
+        """"added" or "owed" once the keys of the computer being added are stored."""
+        return None if self.new_computer is None else self.new_computer.saved_state
+
     async def finish_pending_device(
-        self, *, approval: Mapping[str, Any], identity: Mapping[str, Any],
+        self, *, approval: Mapping[str, Any], identity: Mapping[str, Any], resolve: Any = None,
     ) -> dict[str, Any]:
         """Verify and persist the approved bundle returned by polling."""
+        if self.new_computer is not None and self.new_computer.active:
+            added = await self.new_computer.finish(approval=approval, resolve=resolve)
+            await self.retire_unused_device()
+            return added
         try:
             local = self.identity.finish_pending_approval(approval=dict(approval), identity=dict(identity))
         except Exception as exc:
@@ -1432,16 +1795,20 @@ class VaultCommandService:
                 ) from exc
             raise
         self._remember_local_custody()
+        await self.retire_unused_device()
         return {"device_id": local.device.device_id, "fingerprint": local.fingerprint}
 
-    async def cancel_pending_device(self) -> None:
+    async def cancel_pending_device(self, *, remove_saved: bool = False) -> None:
         """Stop waiting for approval: withdraw this computer's request and destroy its keys.
 
         Withdrawing keeps approvers from seeing a device that will never come;
         when the service cannot be reached the keys are destroyed anyway and the
-        request expires on its own.
+        request expires on its own.  Keys already stored stay unless the person
+        stopped (*remove_saved*).
         """
         try:
+            if self.new_computer is not None:
+                await self.new_computer.cancel(remove_saved=remove_saved)
             await self.identity.withdraw_pending_device()
         except Exception:  # noqa: BLE001 — the keys are gone either way
             logger.debug("Could not withdraw the pending vault device", exc_info=True)
@@ -1454,6 +1821,10 @@ class VaultCommandService:
         The approver nonce stays local: the server never echoes it back to the
         approving device, so the SAS is computed from the value this call sent.
         """
+        if self.approver is not None and self.approver.active:
+            return await self.approver.approve(
+                device_id, revealed=self._approval_after_reveal,
+                confirm=lambda code: self._confirmed(confirmation, code))
         pin = await self.identity.pin_approval(device_id)
         approver_nonce = secrets.token_bytes(32)
         await self.identity.challenge_approval(pin, approver_nonce=approver_nonce)
@@ -1465,7 +1836,7 @@ class VaultCommandService:
             raise
         if not await self._confirmed(confirmation, safety_number):
             await self.identity.reject_device(device_id, reason="sas_mismatch")
-            raise VaultDeviceRejected("device safety number was not confirmed; registration was rejected")
+            raise VaultDeviceRejected(NOT_CONFIRMED_CODE)
         return await self.identity.approve_pinned_device(
             pin, approval, approver_nonce=approver_nonce, confirmed_sas=safety_number,
         )
@@ -1479,10 +1850,75 @@ class VaultCommandService:
         result = await self.identity.replace_recovery_wrap(recovery_key=recovery_key)
         return {"recovery_key": recovery_key, "recovery_wrap": result}
 
+    @property
+    def identity_reset_waiting(self) -> bool:
+        """Whether this process holds the keys of a reset that waits for its e-mail."""
+        return self._pending_identity_reset is not None
+
+    async def retire_unused_device(self) -> None:
+        """Retire the device of a reset whose keys were never saved here; quiet, never raises."""
+        local = self.store.identity
+        try:
+            if local is None or self.state.reset_device_note(local.user_id) is None:
+                return
+        except Exception as exc:  # noqa: BLE001 - the computer works without this
+            logger.debug("Could not read the note of an identity reset: %s", loggable_failure(exc))
+            return
+        account = await self._account_of_keys()
+        if account is not None and await reset_device.retire(self.state, self.identity, local, account):
+            self.retired_unused_device = True
+
+    async def identity_already_here(self, remote: Any = None) -> bool:
+        """Use the keys on this computer if they are the account's identity on an active device.
+
+        Another window or command may have saved them.  False where that cannot
+        be told; never raises.
+        """
+        try:
+            if not self.store.has_persisted_identity():
+                return False
+            remote = await self.identity.status() if remote is None else remote
+            identity_id, device_id = self.store.stored_ids()
+            named, devices = remote.get("identity"), remote.get("devices")
+            if not isinstance(named, Mapping) or named.get("identity_id") != identity_id or not any(
+                    isinstance(row, Mapping) and row.get("device_id") == device_id and row.get("status") == "active"
+                    for row in devices or ()):
+                return False
+            if not self.unlock_existing_identity():
+                return False
+            return named.get("fingerprint") in (None, self.store.identity.fingerprint)
+        except Exception as exc:  # noqa: BLE001 - a normal recovery says what is wrong
+            logger.debug("Could not tell whether the identity is here: %s", loggable_failure(exc))
+            return False
+
+    def reset_asked_here(self, remote: Any) -> bool:
+        """Whether the waiting reset that a status names is the one noted on this computer."""
+        try:
+            reset = pending_reset(remote)
+            identity = reset.get("identity") if reset is not None else None
+            if not isinstance(identity, Mapping) or self.auth.user_id is None:
+                return False
+            notes = self.state.reset_device_notes(int(self.auth.user_id))
+            return any(note["identity_id"] == identity.get("identity_id") for note in notes)
+        except Exception as exc:  # noqa: BLE001 - then it is named as anybody's
+            logger.debug("Could not read the note of an identity reset: %s", loggable_failure(exc))
+            return False
+
     async def reset_identity(
         self, *, reason: str, recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,
     ) -> dict[str, Any]:
         """Create a replacement only after its recovery key has been recorded."""
+        if self._pending_identity_reset is not None or self._reset_requesting:
+            raise VaultUserError(RESET_ALREADY_WAITS)
+        self._reset_requesting = True
+        try:
+            return await self._request_reset(reason, recovery_confirmation)
+        finally:
+            self._reset_requesting = False
+
+    async def _request_reset(
+        self, reason: str, recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None,
+    ) -> dict[str, Any]:
         await self.refuse_other_account_keys()
         user_id = await self._user_id()
         replacement = self.store.generate_identity(identity_id=str(uuid.uuid4()), user_id=user_id)
@@ -1490,17 +1926,25 @@ class VaultCommandService:
             recovery_key = crypto.format_recovery_key(secrets.token_bytes(32))
             if recovery_confirmation is not None and not await self._confirmed(recovery_confirmation, recovery_key):
                 raise VaultUserError("recovery key was not confirmed")
-            result = await self.identity.request_reset(
-                replacement=replacement,
-                recovery_key=recovery_key,
-                reason=reason,
-                device_name=self.default_device_name(),
-                platform=device_platform(),
-                client="cli",
-            )
+            # Noted before the request: its answer may be lost, or the app closed meanwhile.
+            earlier = self._note_reset_device(user_id, replacement)
+            try:
+                result = await self.identity.request_reset(
+                    replacement=replacement,
+                    recovery_key=recovery_key,
+                    reason=reason,
+                    device_name=self.default_device_name(),
+                    platform=device_platform(),
+                    client="cli",
+                )
+            except APIError as exc:
+                if 400 <= exc.status < 500 and exc.status != 408:  # refused: nothing was made
+                    self._restore_reset_note(user_id, earlier)
+                raise
             expires_at = result.get("expires_at") if isinstance(result, Mapping) else None
             self._reset_deadline(expires_at)
             self._pending_identity_reset = PendingIdentityReset(replacement, expires_at)
+            self._note_reset_device(user_id, replacement, answered=True)
             return {
                 "reset": result, "replacement_fingerprint": replacement.fingerprint,
                 "recovery_key": recovery_key, "expires_at": expires_at,
@@ -1509,35 +1953,154 @@ class VaultCommandService:
             self.identity.discard_reset_replacement(replacement)
             raise
 
+    def _note_reset_device(self, user_id: int, replacement: Any, *, answered: bool = False) -> Any:
+        """Note the replacement's ids; returns the notes that stood before."""
+        earlier = None
+        try:
+            earlier = self.state.reset_device_notes(user_id)
+            self.state.set_reset_device_note(
+                user_id, replacement.identity_id, replacement.device.device_id, unanswered=not answered)
+        except Exception as exc:  # noqa: BLE001 - a note never stops a reset
+            logger.warning("Could not note the device of an identity reset: %s", loggable_failure(exc))
+        return earlier
+
+    def _restore_reset_note(self, user_id: int, earlier: Any) -> None:
+        try:
+            if earlier is not None:  # as they were; None where they could not be read
+                self.state.set_reset_device_notes(user_id, earlier)
+        except Exception as exc:  # noqa: BLE001 - a later load drops it
+            logger.debug("Could not restore the note of an identity reset: %s", loggable_failure(exc))
+
+    def _clear_reset_note(self, user_id: int, identity_id: str) -> None:
+        """Drop the note of the reset that made *identity_id*, and no newer one."""
+        try:
+            self.state.clear_reset_device_note(user_id, identity_id)
+        except Exception as exc:  # noqa: BLE001 - a later load drops it
+            logger.debug("Could not drop the note of an identity reset: %s", loggable_failure(exc))
+
     async def poll_reset_identity(self) -> dict[str, Any]:
-        """Reread reset state and install replacement custody only on confirmation."""
+        """Reread reset state and install replacement custody only on confirmation.
+
+        A failure that says nothing about the reset is raised and the keys are
+        kept, to be asked again.
+        """
         pending = self._pending_identity_reset
         if pending is None:
             raise VaultStateError("no local identity reset is awaiting confirmation")
+        replacement = pending.replacement
         try:
-            self._reset_deadline(pending.expires_at)
             status = await self.identity.status()
-            remote_pending = status.get("pending_reset") if isinstance(status, Mapping) else None
-            if isinstance(remote_pending, Mapping):
-                expires_at = remote_pending.get("expires_at", pending.expires_at)
-                self._reset_deadline(expires_at)
-                return {"state": "pending_reset", "expires_at": expires_at}
-            local = self.identity.finish_confirmed_reset(replacement=pending.replacement, status=status)
-            self._pending_identity_reset = None
+            answer = self._reset_answer(pending, status)
         except Exception:
-            # A failed/expired/cancelled reset must never replace the current custody.
-            self.identity.discard_reset_replacement(pending.replacement)
-            self._pending_identity_reset = None
-            raise
-        # After the try: the replacement is saved now and must never be discarded.
+            if not self._reset_expired(pending.expires_at):
+                raise
+            # A computer that slept may not have its network yet, and the e-mail may be confirmed.
+            pending.unread += 1
+            if pending.unread < reset_wait.UNREAD_AFTER:
+                raise
+            answer = reset_wait.EXPIRED_UNREAD
+        else:
+            pending.unread = 0
+        if self._pending_identity_reset is not pending:  # signed out or recovered meanwhile
+            return {"state": reset_wait.DROPPED}
+        if answer == "pending_reset":
+            pending.unusable = 0
+        if answer == "confirmed" and not self._recovering:  # a recovery under way saves its own keys
+            return await self._finish_reset(pending, status)
+        if answer in (reset_wait.OVER, reset_wait.EXPIRED_UNREAD):
+            self._drop_waiting_reset()
+            if answer == reset_wait.OVER:
+                self._clear_reset_note(replacement.user_id, replacement.identity_id)
+            return {"state": answer}
+        return {"state": "pending_reset", "expires_at": pending.expires_at}
+
+    def _reset_answer(self, pending: PendingIdentityReset, status: Any) -> str:
+        """What a status that was read says about the waiting reset; raises where it says nothing."""
+        if not isinstance(status, Mapping):
+            raise VaultStateError("the identity status is not readable")
+        own = getattr(pending.replacement, "identity_id", None)
+        remote = status.get("pending_reset")
+        if isinstance(remote, Mapping):
+            named = remote.get("identity")
+            if isinstance(named, Mapping) and named.get("identity_id") not in (None, own):
+                return reset_wait.OVER  # another reset waits now
+            # The service decides: while it lists the reset, it waits, whatever this computer's clock says.
+            pending.expires_at = remote.get("expires_at", pending.expires_at)
+            return "pending_reset"
+        identity = status.get("identity")
+        if not isinstance(identity, Mapping):
+            raise VaultStateError("the identity status names no identity")
+        if identity.get("identity_id") in (None, own):
+            return "confirmed"  # verified against the replacement before it is saved
+        return reset_wait.OVER
+
+    async def _finish_reset(self, pending: PendingIdentityReset, status: Mapping[str, Any]) -> dict[str, Any]:
+        replacement = pending.replacement
+        try:
+            local = self.identity.finish_confirmed_reset(replacement=replacement, status=status)
+        except ResetDeviceGoneError:
+            self._drop_waiting_reset()
+            self._clear_reset_note(replacement.user_id, replacement.identity_id)
+            return {"state": reset_wait.DEVICE_GONE}
+        except Exception as exc:
+            pending.unusable += 1
+            if pending.unusable < reset_wait.UNUSABLE_AFTER:
+                raise
+            self._drop_waiting_reset()  # the note stays: Recover retires the reset's device
+            if isinstance(exc, IdentityProtocolError):
+                return {"state": reset_wait.NOT_VERIFIED}
+            if isinstance(exc, OSError):  # the system's reason, not the class of the failure
+                exc = VaultUserError(exc.strerror or type(exc).__name__)
+            return {"state": reset_wait.NOT_SAVED, "error": exc}
+        if local is None:  # another process, or a recovery, saved this identity first
+            self._drop_waiting_reset()
+            try:
+                self.store.load()
+            except Exception as exc:  # noqa: BLE001 - the next load says what is wrong
+                logger.debug("Could not read the saved identity: %s", loggable_failure(exc))
+            await self.retire_unused_device()
+            return {"state": "saved_already"}
+        # Saved now: the replacement must never be discarded from here on.
+        self._pending_identity_reset = None
         self._remember_local_custody()
+        self._clear_reset_note(local.user_id, local.identity_id)
         return {"state": "confirmed", "fingerprint": local.fingerprint, "device_id": local.device.device_id}
+
+    def abandon_identity_reset(self) -> None:
+        """Forget the keys of a waiting reset (sign-out); the note stays with its account."""
+        self._drop_waiting_reset()
+
+    def _drop_waiting_reset(self) -> None:
+        pending, self._pending_identity_reset = self._pending_identity_reset, None
+        if pending is not None:
+            self.identity.discard_reset_replacement(pending.replacement)
 
     async def create_vault(self, *, team: str | None, name: str | None, grant_policy: str) -> dict[str, Any]:
         if team is None:
             return await self.vaults.create_personal(name or "Personal")
         team_id = await self._team_id(team)
         return await self.vaults.create_team(team, team_id, name or "Team vault", grant_policy=grant_policy)
+
+    def owed_key_changes(self) -> list[str]:
+        """The vaults whose key still has to be changed after a recovery key was removed here."""
+        user_id = self.auth.user_id
+        if not self.vaults._switch.ready or user_id is None:
+            return []
+        return self.state.removal_note_vaults(int(user_id))
+
+    def refused_removals(self) -> list[tuple[str, str, str]]:
+        """Recovery keys whose removal was refused here: vault, key and the day."""
+        return [
+            (vault_id, escrow_id, day)
+            for vault_id in self.state.refused_removal_vaults()
+            for escrow_id, day in sorted(self.state.refused_recovery_removals(vault_id).items())]
+
+    def kept_removals(self) -> list[tuple[str, str, str]]:
+        """Recovery keys that were removed here and then kept: vault, key and the day."""
+        return [
+            (vault_id, escrow_id, day)
+            for vault_id in self.state.vaults_with_kept_removals()
+            for escrow_id, day in sorted(self.state.recovery_keys_kept_after_removal(vault_id).items())]
 
     async def list_vaults(self) -> list[dict[str, Any]]:
         return await self.vaults.list_vaults()
@@ -1621,16 +2184,26 @@ class VaultCommandService:
         if status is None:
             status = await self.status()
         step = onboarding.identity_step(status)
+        if step is not None and step.code == "confirm_reset":
+            remote = status.get("remote")
+            asked_here = getattr(self, "reset_asked_here", None)
+            if asked_here is not None and asked_here(remote):
+                step = onboarding.reset_asked_here(pending_reset(remote))
         owner = _key_file_owner(self)
         account = await self._account_of_keys() if owner is not None else None
         if type(account) is int and owner != account:
             return onboarding.keys_other_account(home_relative(self.store.path)).to_dict()
         if step is onboarding.RESET_IDENTITY:
             step = onboarding.before_reset(step, await self.reset_impact())
-        if step in (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE) and self.store.has_persisted_identity():
+        without_keys = (onboarding.ADD_DEVICE, onboarding.RECOVER_DEVICE, onboarding.RECOVER_ONLY)
+        no_keys = step in without_keys or (step is not None and step.code == "confirm_reset")
+        if no_keys and self.store.has_persisted_identity():
             # The keys are here. Only this account's own keys get the way out of a lost key.
             step = onboarding.KEYS_LOCKED if owner is not None and owner == account else onboarding.KEYS_UNKNOWN
         if step is None:
+            retire = getattr(self, "retire_unused_device", None)  # tried again with each look at the vault
+            if retire is not None:
+                await retire()
             try:
                 vaults = await self.list_vaults()
             except APIError as exc:
@@ -1639,7 +2212,7 @@ class VaultCommandService:
                 return onboarding.REMOVED_DEVICE.to_dict()
             step = onboarding.vault_step(
                 await self.add_holder_names(vaults), status=status,
-                can_create_personal=self.can_create_personal_vault(),
+                can_create_personal=self.can_create_personal_vault(), switch=client_switch(self.vaults),
             )
         return step.to_dict()
 
@@ -1660,7 +2233,8 @@ class VaultCommandService:
             slug = team.get("slug") if isinstance(team, Mapping) else None
             if not isinstance(slug, str) or slug in teams_with_vault or team.get("role") not in {"owner", "admin"}:
                 continue
-            options.append({"team": slug, "label": f"Team vault for {team.get('name') or slug}"})
+            team_name = str(team.get("name") or slug)
+            options.append({"team": slug, "label": f"Team vault for {team_name}", "team_name": team_name})
         return options
 
     async def get_vault(self, *, vault_id: str) -> dict[str, Any]:
@@ -1674,7 +2248,7 @@ class VaultCommandService:
         """
         try:
             for row in await self.list_vaults():
-                if row.get("vault_id") == vault_id and is_closed_personal(row):
+                if row.get("vault_id") == vault_id and is_closed_personal(row, client_switch(self.vaults)):
                     return self._closed_personal(row)
         except Exception as exc:  # noqa: BLE001 - only a better explanation
             logger.debug("Could not read why a vault failed (%s)", loggable_failure(exc))
@@ -1724,6 +2298,8 @@ class VaultCommandService:
     ) -> list[dict[str, str]]:
         """Vaults this user can read, as ``{"vault_id", "label"}`` for a picker.
 
+        Each also has the ``name`` and ``team_name`` its label is made of.
+
         With *team*, only that team's vault. Without it (a server of the
         user's own), the personal vault first, then team vaults unless
         ``own_server_key_refusal`` excludes them.
@@ -1734,12 +2310,12 @@ class VaultCommandService:
         for vault in await self.list_vaults():
             vault_id = vault.get("vault_id")
             owner = vault.get("team") if isinstance(vault.get("team"), Mapping) else {}
-            if isinstance(vault_id, str) and needs_app_update(vault):
+            if isinstance(vault_id, str) and needs_app_update(vault, client_switch(self.vaults)):
                 if team is None or owner.get("slug") == team:
                     newer = newer or (self._closed_personal(vault) if vault.get("kind") == "personal"
                                       else _update_needed(vault))
                 continue
-            if isinstance(vault_id, str) and is_closed_personal(vault):
+            if isinstance(vault_id, str) and is_closed_personal(vault, client_switch(self.vaults)):
                 closed = closed or (self._closed_personal(vault) if team is None else None)
                 continue
             if not isinstance(vault_id, str) or vault.get("my_grant") is None:
@@ -1767,6 +2343,7 @@ class VaultCommandService:
             label = f"{terminal_safe(vault.get('name') or 'Vault')} ({terminal_safe(where)})"
             choices.append((0 if personal else 1, {
                 "vault_id": vault_id, "label": label, "kind": "personal" if personal else "team",
+                "name": str(vault.get("name") or ""), "team_name": "" if personal else str(team_label),
             }))
         if not choices and (newer or closed) is not None:
             raise newer or closed
@@ -1778,7 +2355,7 @@ class VaultCommandService:
         Whether it is theirs is decided by the verified vault's scope and
         owner. Their own closed vault is refused without reading it.
         """
-        closed = self._closed_personal(row) if needs_app_update(row) or is_closed_personal(row) else None
+        closed = self._closed_personal(row) if needs_app_update(row, client_switch(self.vaults)) or is_closed_personal(row, client_switch(self.vaults)) else None
         if closed is not None:
             raise closed
         vault = await self.vaults.get_vault(str(row.get("vault_id")))
@@ -1789,9 +2366,9 @@ class VaultCommandService:
         """The refusal for this user's own closed personal vault, with the sentence that explains it."""
         if not self.items.is_own_personal_vault(row):
             return None
-        if needs_app_update(row):
+        if needs_app_update(row, client_switch(self.vaults)):
             return PersonalVaultNeedsUpdate()
-        code = onboarding.closed_personal_code(row)
+        code = onboarding.closed_personal_code(row, client_switch(self.vaults))
         return PersonalVaultUnopenable(code, onboarding.problem_step(code, row).message)
 
     async def own_personal_vault_id(self, vaults: Sequence[Any]) -> str | None:
@@ -1827,7 +2404,7 @@ class VaultCommandService:
         try:
             vault = await self.vaults.get_vault(vault_id)
             # A vault of a newer format is refused next; no remark comes before that.
-            return not needs_app_update(vault) and not is_personal_scope(vault)
+            return not needs_app_update(vault, client_switch(self.vaults)) and not is_personal_scope(vault)
         except Exception as exc:  # a note about who can read must never stop an import
             logger.debug("Could not check who can read the vault: %s", type(exc).__name__)
             return True
@@ -1835,7 +2412,7 @@ class VaultCommandService:
     async def waits_for_update(self, vault_id: str) -> bool:
         """Whether the vault is in a newer format; False when that cannot be checked."""
         try:
-            return needs_app_update(await self.vaults.get_vault(vault_id))
+            return needs_app_update(await self.vaults.get_vault(vault_id), client_switch(self.vaults))
         except Exception as exc:  # the action that follows says what is wrong
             logger.debug("Could not check the vault's format: %s", type(exc).__name__)
             return False
@@ -1928,17 +2505,18 @@ class VaultCommandService:
         return terminal_safe(name) if isinstance(name, str) and name else None
 
     async def team_choices(self) -> list[dict[str, str]]:
-        """Teams this user belongs to, as ``{"slug", "label"}`` for a picker."""
+        """Teams this user belongs to, as ``{"slug", "label", "name"}`` for a picker."""
         choices = []
         for team in await self.teams.list_teams():
             slug = team.get("slug") if isinstance(team, Mapping) else None
             if isinstance(slug, str) and slug:
                 name = terminal_safe(team.get("name") or slug)
-                choices.append({"slug": slug, "label": name if name == slug else f"{name} ({slug})"})
+                label = name if name == slug else f"{name} ({slug})"
+                choices.append({"slug": slug, "label": label, "name": name})
         return sorted(choices, key=lambda choice: choice["label"].lower())
 
     async def shared_server_choices(self, *, team: str) -> list[dict[str, str]]:
-        """A team's shared servers, as ``{"server_id", "label"}`` for a picker."""
+        """A team's shared servers, as ``{"server_id", "label", "name"}`` for a picker."""
         choices = []
         for server in await self.teams.list_shared_servers(team):
             raw_id = server.get("id") if isinstance(server, Mapping) else None
@@ -1947,7 +2525,8 @@ class VaultCommandService:
             server_id = str(raw_id)
             host = server.get("hostname") or server.get("host")
             name = terminal_safe(server.get("name") or server_id)
-            choices.append({"server_id": server_id, "label": f"{name} ({terminal_safe(host)})" if host else name})
+            label = f"{name} ({terminal_safe(host)})" if host else name
+            choices.append({"server_id": server_id, "label": label, "name": name})
         return sorted(choices, key=lambda choice: choice["label"].lower())
 
     async def show_item(self, *, vault_id: str, item_id: str, reveal: bool) -> dict[str, Any]:
@@ -2435,8 +3014,29 @@ class VaultCommandService:
         if not now_teams <= shown_teams or not now_own <= shown_own or now_others > shown_others:
             raise VaultUserError(KEY_ASSIGNMENTS_CHANGED)
 
-    async def _unverified_record(self, vault_id: str, item_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        """The vault and an item of it that this user may remove because it does not verify."""
+    async def _unverified_record(
+        self, vault_id: str, item_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+        """As ``_read_unverified``; an item listed ahead of its vault is read once more, then named."""
+        try:
+            return await self._read_unverified(vault_id, item_id)
+        except VaultChangedMeanwhileError as exc:
+            if not exc.ahead:
+                raise
+        try:
+            return await self._read_unverified(vault_id, item_id)
+        except VaultChangedMeanwhileError as exc:
+            if not exc.ahead:
+                raise
+            raise VaultUserError(f"Not removed: {key_change_items.ahead_of_the_vault(item_id)}") from exc
+
+    async def _read_unverified(
+        self, vault_id: str, item_id: str,
+    ) -> tuple[dict[str, Any], dict[str, Any], str | None]:
+        """The vault, an item of it that this user may remove this way, and why where the item verifies.
+
+        It does not verify here, or the next key change would stop at it or ask about it.
+        """
         vault = await self.vaults.get_vault(vault_id)
         if not self.items.is_own_personal_vault(vault) and vault.get("my_role") not in {"owner", "admin"}:
             raise VaultUserError("only the vault's owner or an admin can remove an unverified item")
@@ -2453,29 +3053,41 @@ class VaultCommandService:
         try:
             self.items.verify_for_rewrap(vault, item)
         except VaultItemSignerNotApproved as exc:
+            why = await self._why_the_key_change_stops(vault, item)
+            if why is not None:  # a reported writer, say: no approval brings that one back
+                return vault, item, why
             # It waits for an approval, not for removal.
             advice = signer_advice(self.vaults, vault, item_id, item)
             raise VaultUserError(f"Not removed: {advice}") from exc
         except VaultItemNotTrustedError:
-            return vault, item
+            return vault, item, None
+        why = await self._why_the_key_change_stops(vault, item)
+        if why is not None:
+            return vault, item, why
         hint = ""
         if item_type in {"ssh_key", "break_glass"}:
             flag = " --break-glass" if item_type == "break_glass" else ""
             hint = f". Use `servonaut vault delete {item_id} --vault {vault_id}{flag}` instead"
         raise VaultUserError(f"this item can be verified on this computer, so it is not removed this way{hint}")
 
+    async def _why_the_key_change_stops(self, vault: Mapping[str, Any], item: Mapping[str, Any]) -> str | None:
+        if not newer_items.switched_on(self.vaults):
+            return None
+        return await key_change_items.why_it_may_go(RotationService(self.vaults, self.items), vault, item)
+
     async def unverified_item(self, vault_id: str, item_id: str) -> dict[str, Any]:
         """What to show before removing an item that does not verify.
 
         ``author`` is the name listed for the item's author; None when there is none.
         """
-        vault, item = await self._unverified_record(vault_id, item_id)
+        vault, item, why = await self._unverified_record(vault_id, item_id)
         author = self._identity_in_vault(vault, str(item.get("author_identity_id")))
         item_type = str(item.get("type"))
         return {
             "item_id": item_id,
             "type": item_type if item_type in ITEM_TYPES else "unknown type",
             "author": None if author is None else listed_member_name(vault, author),
+            **({} if why is None else {"why": why}),
         }
 
     async def delete_unverified_item(
@@ -2487,7 +3099,7 @@ class VaultCommandService:
         The item is checked again now. Exposures are not consulted; the
         service's own refusal of a key in use stands.
         """
-        _vault, item = await self._unverified_record(vault_id, item_id)
+        _vault, item, _why = await self._unverified_record(vault_id, item_id)
         checks = await self._key_checks(vault_id, fail_closed=True)
         if unbind and not checks.can_unbind:
             raise VaultUserError(UNBIND_NOT_AVAILABLE)
@@ -2530,34 +3142,36 @@ class VaultCommandService:
                     on_progress(index, len(ids), result)
             return failed
         results: list[KeyDeletion] = []
-        for index, item_id in enumerate(ids, start=1):
-            try:
-                item = await self._ssh_key_record(vault_id, item_id)
-                targets = None if skip_reads else approved.get(item_id)
-                if service_usage is not None:
-                    usage = _lookup(service_usage, item_id)
-                    if usage is None:
-                        raise VaultUserError(KEY_USAGE_MISSING)
-                else:
-                    usage = self._usage_from(vault_id, item_id, item, states)
-                self._check_deletable(
-                    item_id, {**usage, "can_unbind": checks.can_unbind}, exposures,
-                    allow_unchecked=targets is not None, unchecked_targets=targets,
-                )
-                await self._delete_key_item(
-                    vault_id, item_id, item["revision"], unbind=False, checks=checks, servers=servers,
-                )
-                result = KeyDeletion(item_id, True)
-            except Exception as exc:  # noqa: BLE001 - reported on its key, the others go on
-                result = KeyDeletion(item_id, False, exc)
-            results.append(result)
-            if on_progress is not None:
-                on_progress(index, len(ids), result)
+        with one_run_of_removals():
+            for index, item_id in enumerate(ids, start=1):
+                try:
+                    item = await self._ssh_key_record(vault_id, item_id)
+                    targets = None if skip_reads else approved.get(item_id)
+                    if service_usage is not None:
+                        usage = _lookup(service_usage, item_id)
+                        if usage is None:
+                            raise VaultUserError(KEY_USAGE_MISSING)
+                    else:
+                        usage = self._usage_from(vault_id, item_id, item, states)
+                    self._check_deletable(
+                        item_id, {**usage, "can_unbind": checks.can_unbind}, exposures,
+                        allow_unchecked=targets is not None, unchecked_targets=targets,
+                    )
+                    await self._delete_key_item(
+                        vault_id, item_id, item["revision"], unbind=False, checks=checks, servers=servers,
+                    )
+                    result = KeyDeletion(item_id, True)
+                except Exception as exc:  # noqa: BLE001 - reported on its key, the others go on
+                    result = KeyDeletion(item_id, False, exc)
+                results.append(result)
+                if on_progress is not None:
+                    on_progress(index, len(ids), result)
         return results
 
     async def process_grants(
         self, *, vault_id: str | None = None, interactive: bool = False,
         approval: Callable[[Mapping[str, Any], str, bool], Any] | None = None,
+        key_change: Callable[[Any], Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Approve waiting vault identities, rotate when required and grant access, vault by vault.
 
@@ -2578,28 +3192,31 @@ class VaultCommandService:
         for row in [] if vault_id else await self.vaults.list_vaults():
             if not isinstance(row.get("vault_id"), str):
                 continue
-            if needs_app_update(row):
+            if needs_app_update(row, client_switch(self.vaults)):
                 left_out.append(_left_out_for_update(row))
-            elif not is_closed_personal(row):
+            elif not is_closed_personal(row, client_switch(self.vaults)):
                 rows[row["vault_id"]] = row
 
         async def no_prompt(_entry: Mapping[str, Any], _sas: str, _changed: bool) -> bool:
             return False
         selected = approval if approval is not None else (no_prompt if interactive else None)
-        approvals = _ApprovalCounter(selected)
+        approvals = _ApprovalCounter(selected, key_change)
+        if approvals.key_change is not None:
+            approvals.key_change.name_the_vault = len(rows) > 1
         ask = approvals if selected else None
         # A rotation refused for an untrusted item signer must not stop the
         # approval step: approving that signer is how the refusal is cleared.
         blocked: dict[str, VaultRotationBlockedError] = {}
         if vault_id:
             vault = await self.vaults.fetch_vault(vault_id)
-            if needs_app_update(vault):
+            if needs_app_update(vault, client_switch(self.vaults)):
                 raise _update_needed(vault)
             runs, stopped = [await _process_vault_grants(self, vault, ask, approvals, blocked)], None
         else:
             runs, stopped = await _run_vaults(self, list(rows.values()), ask, approvals, blocked)
         if approvals.changed_approved and stopped is None:
-            await _retry_blocked_rotations(self, runs, blocked, every_vault=not vault_id)
+            await _retry_blocked_rotations(
+                self, runs, blocked, every_vault=not vault_id, rotating=approvals.rotating)
         for run in runs:
             # Only a refusal produced here is shown; a key in the service response is ignored.
             run.pop("rotation_blocked", None)
@@ -2608,7 +3225,13 @@ class VaultCommandService:
                 run["rotation_blocked"] = str(blocked.pop(run_vault_id))
         if blocked:
             raise next(iter(blocked.values()))
+        for told_vault, ids in approvals.untold:  # the last step: a run that stops marks nothing
+            recovery_setup.mark_told(self.vaults, told_vault, ids)
         return runs + left_out
+
+    def untold_key_changes(self) -> dict[str, str]:
+        """What became of changes with a lost answer and was not said yet."""
+        return self.vaults.take_untold_changes()
 
     def key_change_due_ids(self) -> list[str]:
         """Vaults whose key was taken from a reported identity and is not changed yet."""
@@ -2621,8 +3244,80 @@ class VaultCommandService:
         note = self.vaults.reported_grant_note(vault_id)
         return [] if note is None else saved_under(rows, str(note.get("identity_id")), names)
 
-    async def rotate(self, *, vault_id: str) -> dict[str, Any]:
-        return await self.rotation.rotate(vault_id)
+    async def first_recipients(self, *, vault_id: str) -> list[dict[str, Any]]:
+        """Who a key change of this vault would give the key to for the first time.
+
+        Only read: see ``RotationService.first_recipients``.
+        """
+        if not key_change_items.switched_on(self.vaults):
+            return []
+        return await self.rotation.first_recipients(await self.vaults.get_vault(vault_id))
+
+    @_explains_closed
+    async def rotate(
+        self, *, vault_id: str, recovery_key: RecoveryKeyAnswer | None = None,
+        ask: KeyChangeAnswer | None = None,
+    ) -> dict[str, Any]:
+        return await self.rotation.rotate(vault_id, recovery_key=recovery_key, ask=ask)
+
+    @_explains_closed
+    async def review_upgrade(self, *, vault_id: str) -> upgrade.Overview:
+        """What upgrading the vault to the newer format would do; nothing is changed."""
+        return await upgrade.review(self.rotation, vault_id, devices=self.identity.list_devices)
+
+    @_explains_closed
+    async def upgrade_vault(
+        self, *, vault_id: str, confirm: upgrade.Confirm, ask: KeyChangeAnswer | None = None,
+    ) -> dict[str, Any] | None:
+        """Upgrade the vault if *confirm* says yes to what it is shown; ``None`` if it does not."""
+        return await upgrade.upgrade(
+            self.rotation, vault_id, devices=self.identity.list_devices, confirm=confirm, ask=ask)
+
+    async def recovery_reminders(self) -> list[str]:
+        """What to say about vault recovery keys after a command; nothing is asked or removed."""
+        if self.store.identity is None:
+            return []
+        return await recovery_reminder.lines(self.vaults)
+
+    async def recovery_key_notes(self) -> list[dict[str, str]]:
+        """What :meth:`recovery_reminders` would say, as codes."""
+        if self.store.identity is None:
+            return []
+        return await recovery_reminder.notes(self.vaults)
+
+    def identity_exposed(self) -> bool:
+        """Whether this computer knows the identity was handed to an app without the newer protection."""
+        identity = self.store.identity
+        if identity is None or not self.vaults._switch.ready:
+            return False
+        return newer_grants.is_exposed(self.vaults, identity)
+
+    async def keep_without_recovery_key(self, *, vault_id: str) -> None:
+        """Note here that this vault stays without a recovery key; see ``recovery_setup.keep_without``."""
+        await recovery_setup.keep_without(self.vaults, vault_id)
+
+    async def list_recovery_keys(self, *, vault_id: str) -> dict[str, Any]:
+        try:
+            return await recovery_key_admin.list_keys(self.vaults, vault_id)
+        except crypto.UnknownSignerError as exc:
+            # Of a personal vault after an identity reset this is known, not a fault to report.
+            if await self._closed_reason(vault_id) is None:
+                raise
+            raise VaultUserError(RECOVERY_KEYS_NOT_CHECKABLE) from exc
+
+    @_explains_closed
+    async def remove_recovery_key(
+        self, *, vault_id: str, key: str, confirm: recovery_key_admin.RemovalConfirmation,
+    ) -> dict[str, Any] | None:
+        return await recovery_key_admin.remove_key(
+            self.vaults, vault_id, key, confirm=confirm, reset_waits=self._a_reset_waits)
+
+    async def _a_reset_waits(self) -> bool:
+        """Whether a reset of this person's identity waits for its e-mail, asked on any computer."""
+        status = await self.identity.status()
+        if not isinstance(status, Mapping) or "pending_reset" not in status:
+            raise VaultStateError("the identity status is not readable")
+        return status["pending_reset"] is not None
 
     async def rotate_ssh_key(
         self, *, vault_id: str, item_id: str, team: str, servers: Sequence[str],
@@ -2680,6 +3375,10 @@ class VaultCommandService:
             }
             if reported := (key_change or {}).get("reported_recovery_keys"):
                 result["reported_recovery_keys"] = reported
+            if (first := (key_change or {}).get("first_recipients")) is not None:
+                result["first_recipients"] = first
+            if notes := key_change_notes(key_change):
+                result["recovery_key_change_notes"] = notes
             outcomes: list[dict[str, Any]] = result["hosts"]
             try:
                 await self._prepare_rotation_hosts(team, targets, new_public_key, new_private, prepared, outcomes)
@@ -2965,13 +3664,13 @@ class VaultCommandService:
         # A native secret name is encrypted.  Discover it only by reading
         # items for vaults where this identity has a usable verified grant;
         # retain just its opaque identifiers, never the plaintext value.
-        closed: VaultIdentityApprovalNeeded | None = None
+        closed: Exception | None = None
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
-            if isinstance(vault_id, str) and needs_app_update(summary):
+            if isinstance(vault_id, str) and needs_app_update(summary, client_switch(self.vaults)):
                 closed = closed or _update_needed(summary)
                 continue
-            if not isinstance(vault_id, str) or is_closed_personal(summary):
+            if not isinstance(vault_id, str) or is_closed_personal(summary, client_switch(self.vaults)):
                 continue
             try:
                 vault = await self.vaults.get_vault(vault_id)
@@ -2982,6 +3681,7 @@ class VaultCommandService:
                 continue
             cursor: str | None = None
             seen: set[str] = set()
+            refused: VaultItemRefused | None = None
             while True:
                 page = await self.items.list_items(vault_id, cursor=cursor)
                 rows = page.get("data", [])
@@ -2994,7 +3694,11 @@ class VaultCommandService:
                     if not isinstance(item_id, str):
                         raise VaultStateError("secret item metadata has no canonical id")
                     item = await self.items.get_item(vault_id, item_id)
-                    payload = self.items.read_item(vault, item)
+                    try:
+                        payload = self.items.read_item(vault, item)
+                    except VaultItemRefused as exc:
+                        refused = refused or exc  # said only if no other item has the name
+                        continue
                     if payload.get("name") == name:
                         self._cache_verified_secret_item(vault_id, item_id, payload)
                         return dict(self._secret_references[name])
@@ -3006,6 +3710,7 @@ class VaultCommandService:
                     raise VaultStateError("vault item list cursor is invalid")
                 seen.add(next_cursor)
                 cursor = next_cursor
+            closed = closed or refused
         if closed is not None:
             raise closed
         return None
@@ -3025,6 +3730,113 @@ class VaultCommandService:
     async def resolve_exposure(self, *, vault_id: str, exposure_id: str, resolution: str, note: str | None = None) -> dict[str, Any]:
         return await self.rotation.resolve_exposure(vault_id, exposure_id, resolution=resolution, note=note or "")
 
+    def _matches_in_vault(self, vault: Mapping[str, Any], vault_id: str, member: str) -> list[dict[str, Any]]:
+        """Who in one vault answers to *member*."""
+        matches: list[dict[str, Any]] = []
+        roster = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping)]
+        earlier = self._earlier_identities(vault)
+        for entry in roster:
+            if not self._member_matches(entry, member):
+                continue
+            identity = entry.get("identity")
+            if not isinstance(identity, Mapping):
+                continue
+            fingerprint = self.pins.verify_identity(identity)
+            numbers, more, note = self._member_numbers(vault, identity)
+            matches.append({
+                **more,
+                **note,
+                "vault_id": vault_id,
+                "user_id": entry.get("user_id"),
+                "display_name": entry.get("display_name"),
+                "identity_id": identity.get("identity_id"),
+                "fingerprint": fingerprint.hex(),
+                "safety_number": numbers,
+                "grantable": identity.get("grantable") is True,
+                "approved_here": self.pins.is_pinned(identity) and not self.pins.differs_from_current(identity),
+                "earlier_identities": earlier.get(entry.get("user_id"), []),
+            })
+        if member.isdigit():
+            # A user who only has earlier identities in this vault can still be read out by number.
+            rostered = {entry.get("user_id") for entry in roster}
+            for user_id, rows in earlier.items():
+                if str(user_id) == member and user_id not in rostered:
+                    matches.append({
+                        "vault_id": vault_id, "user_id": user_id, "display_name": None,
+                        "identity_id": None, "fingerprint": None, "safety_number": None,
+                        **(safety_numbers.json_fields(None) if client_switch(self.vaults).ready else {}),
+                        "grantable": False, "approved_here": False, "earlier_identities": rows,
+                    })
+        return matches
+
+    def _member_numbers(
+        self, vault: Mapping[str, Any], identity: Mapping[str, Any],
+    ) -> tuple[str | None, dict[str, Any], dict[str, str]]:
+        """The number of a listed identity, what `--json` adds to it, and the sentence it needs."""
+        shown = shown_of(self.vaults, vault, identity).numbers
+        if not client_switch(self.vaults).ready:
+            return shown.number, {}, {}
+        said = {
+            safety_numbers.State.WRONG: safety_numbers.WRONG_SENTENCE,
+            safety_numbers.State.UNCHECKED:
+                f"{safety_numbers.UNCHECKED_SENTENCE} {safety_numbers.UNCHECKED_REASON}",
+        }.get(shown.state)
+        note = {} if said is None else {_NUMBER_NOTE: said}
+        return shown.number or None, safety_numbers.json_fields(shown), note
+
+    async def own_numbers(self, remote: Mapping[str, Any] | None = None) -> safety_numbers.Numbers | None:
+        """Our own numbers; ``None`` with the newer format off.
+
+        They come from what this computer stored.  Keys never stored here count
+        only where the listed record matches the one this computer derives.
+        *remote* is an identity status already read.
+        """
+        switch, local = client_switch(self.vaults), self.store.identity
+        if not switch.ready or local is None:
+            return None
+        fingerprint = bytes.fromhex(local.fingerprint)
+        published = self.state.published_keys(fingerprint)
+        if remote is None:
+            try:
+                remote = await self.identity.status()
+            except Exception as exc:  # the number is shown from what is stored
+                logger.debug("Could not ask what the service lists for us: %s", type(exc).__name__)
+        wire = remote.get("identity") if isinstance(remote, Mapping) else None
+        if not isinstance(wire, Mapping) or wire.get("fingerprint") != local.fingerprint:
+            wire = {}
+        alarm, matched = False, None
+        if wire and switch.usable():
+            me = OwnIdentity(
+                local.identity_id, local.user_id, bytes(local.signing_seed), bytes(local.encryption_secret_key))
+            try:
+                if check_own_record(me, wire, published=published) is OwnRecord.PUBLISHED:
+                    matched = bytes.fromhex(wire["keys_v2"]["keys_fingerprint"])
+            except VaultRefused as exc:
+                alarm = exc.code in ("own_keys_differ", "own_keys_vanished")
+        if published is None and matched is not None:
+            return safety_numbers.covering(fingerprint, matched)
+        return safety_numbers.own(
+            switch, self.state, fingerprint, listed_record=wire.get("keys_v2"), alarm=alarm)
+
+    async def keys_still_to_publish(self) -> bool:
+        """Whether this app will publish newer keys it has not published yet.
+
+        The safety number people compare changes then, so none is shown before.
+        """
+        switch, local = client_switch(self.vaults), self.store.identity
+        if not switch.usable() or local is None:
+            return False
+        if self.state.published_keys(bytes.fromhex(local.fingerprint)) is not None:
+            return False
+        try:
+            remote = await self.identity.status()
+        except Exception as exc:  # the number is shown from what is stored
+            logger.debug("Could not ask whether keys are published: %s", type(exc).__name__)
+            return False
+        settings = remote.get("settings") if isinstance(remote, Mapping) else None
+        newer = settings.get("format2") if isinstance(settings, Mapping) else None
+        return isinstance(newer, Mapping) and newer.get("publish_keys_enabled") is True
+
     async def verify_member(self, *, member: str) -> dict[str, Any]:
         """Return one verified roster identity's safety number.
 
@@ -3033,51 +3845,32 @@ class VaultCommandService:
         response before its fingerprint is shown.
         """
         matches: list[dict[str, Any]] = []
+        unread = False
         for summary in await self.vaults.list_vaults():
             vault_id = summary.get("vault_id")
-            if not isinstance(vault_id, str) or is_closed_personal(summary):
+            if not isinstance(vault_id, str) or is_closed_personal(summary, client_switch(self.vaults)):
                 continue
             vault = await self.vaults.fetch_vault(vault_id)
             try:
                 self.vaults.verify_vault(vault)
-            except VaultIdentityApprovalNeeded:
-                pass  # a closed vault still lists its members: safety numbers come from self-signed identities
-            roster = [entry for entry in vault.get("roster", []) if isinstance(entry, Mapping)]
-            earlier = self._earlier_identities(vault)
-            for entry in roster:
-                if not self._member_matches(entry, member):
+            except VaultIdentityApprovalNeeded as stop:
+                # A closed vault still lists its members: safety numbers come from self-signed identities.
+                if not stop.identities:  # no approval leads on from here
+                    unread = True
                     continue
-                identity = entry.get("identity")
-                if not isinstance(identity, Mapping):
-                    continue
-                fingerprint = self.pins.verify_identity(identity)
-                matches.append({
-                    "vault_id": vault_id,
-                    "user_id": entry.get("user_id"),
-                    "display_name": entry.get("display_name"),
-                    "identity_id": identity.get("identity_id"),
-                    "fingerprint": fingerprint.hex(),
-                    "safety_number": crypto.safety_number(fingerprint),
-                    "grantable": identity.get("grantable") is True,
-                    "approved_here": self.pins.is_pinned(identity) and not self.pins.differs_from_current(identity),
-                    "earlier_identities": earlier.get(entry.get("user_id"), []),
-                })
-            if member.isdigit():
-                # A user who only has earlier identities in this vault can still be read out by number.
-                rostered = {entry.get("user_id") for entry in roster}
-                for user_id, rows in earlier.items():
-                    if str(user_id) == member and user_id not in rostered:
-                        matches.append({
-                            "vault_id": vault_id, "user_id": user_id, "display_name": None,
-                            "identity_id": None, "fingerprint": None, "safety_number": None,
-                            "grantable": False, "approved_here": False, "earlier_identities": rows,
-                        })
+            except (VaultKeyReportedError, crypto.UnknownSignerError):
+                unread = True
+                continue
+            # Only what is stored: "approved here" must not count what a stopped read merely saw.
+            matches += self._matches_in_vault(vault, vault_id, member)
         if not matches:
-            raise ValueError("no verified vault member matches that selector")
+            also = "; some vaults couldn't be read" if unread else ""
+            raise VaultUserError(f"nobody of that name or number is in a vault this computer can read{also}")
         merged = self._merge_member_matches(matches)
         if len(merged) != 1:
-            raise ValueError("member selector is ambiguous; use the numeric user id")
-        return merged[0]
+            raise VaultUserError("more than one member matches; use the numeric user id")
+        note = merged[0].pop(_NUMBER_NOTE, None)
+        return merged[0] if note is None else NumberNoted(note, **merged[0])
 
     @staticmethod
     def _merge_member_matches(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3424,17 +4217,29 @@ class VaultCommandService:
         deleted = await self.teams.delete_team_server_ssh_ref(team, canonical_server_id)
         return {"bound": True, "verified": True, "legacy_cleared": deleted is True}
 
+    @_explains_closed
     async def setup_escrow(
         self, *, vault_id: str, label: str,
         recovery_confirmation: Callable[[str], bool | Awaitable[bool]] | None = None,
+        ask: KeyChangeAnswer | None = None, terminal: bool = False,
     ) -> dict[str, Any]:
         """Register an offline escrow recipient, give it the vault key and return the one-time key.
+
+        For a vault of the newer format see ``recovery_setup.make``: it needs a
+        *terminal*, may *ask* about unfinished keys and does not return the key.
 
         ``can_open_vault`` is ``False`` when the key was registered but the
         vault key could not be given to it; a grant run repeats that.
         """
         check_label(label)
         vault = await self.vaults.get_vault(vault_id)
+        if _verified_newer(self.vaults, vault_id):
+            made = await recovery_setup.make(
+                self.vaults, vault_id, label, confirm=recovery_confirmation, ask=ask, terminal=terminal,
+                key_change=lambda: self.rotate(vault_id=vault_id, ask=ask))
+            if said := _recognised(self.vaults, vault_id):
+                made = {**made, "notes": [*made.get("notes", ()), *said]}
+            return made
         identity = current_identity(self.store)
         # A key made for a vault that cannot be opened here would open nothing.
         self.vaults.open_my_grant(vault)
@@ -3445,12 +4250,13 @@ class VaultCommandService:
             raise VaultStateError("a non-grantable identity cannot register an escrow")
         raw_key = bytearray(secrets.token_bytes(32))
         recovery_key = crypto.format_recovery_key(bytes(raw_key), prefix="SVTR1")
-        if recovery_confirmation is not None and not await self._confirmed(recovery_confirmation, recovery_key):
+        escrow_id = str(uuid.uuid4())
+        if recovery_confirmation is not None and not await self._confirmed(
+                recovery_confirmation, ShownRecoveryKey(recovery_key, short_id(escrow_id))):
             for index in range(len(raw_key)):
                 raw_key[index] = 0
             raise VaultUserError("escrow recovery key was not confirmed")
         try:
-            escrow_id = str(uuid.uuid4())
             enc_public_key = crypto.x25519_public(bytes(raw_key))
             signature = crypto.sign(
                 identity_signing_seed(identity),
@@ -3482,15 +4288,36 @@ class VaultCommandService:
             return {"can_open_vault": False, "grant_error": vault_failure_reason(exc)}
         return {"can_open_vault": escrow_id in outcome.ready}
 
-    async def recover_escrow(self, *, vault_id: str, escrow_key: str) -> dict[str, Any]:
-        """Use an offline escrow key for the two-step, server-bound recovery."""
+    async def recover_escrow(
+        self, *, vault_id: str, escrow_key: str, ask: KeyChangeAnswer | None = None,
+    ) -> dict[str, Any]:
+        """Use an offline escrow key for the two-step, server-bound recovery.
+
+        For a vault of the newer format see ``recovery_use.recover``: it changes
+        the vault key at once and may *ask* about that.
+        """
         refusal = await self.escrow_recovery_refusal(vault_id)
         if refusal is not None:
             raise VaultUserError(refusal)
-        vault = await self.vaults.get_vault(vault_id)
-        if needs_app_update(vault):
+        try:
+            vault, stopped = await self.vaults.get_vault(vault_id), False
+        except recovery_read.STOPS:
+            if self.vaults.stopped_read(vault_id) is None:
+                raise
+            vault, stopped = None, True
+        if stopped or _verified_newer(self.vaults, vault_id):
+            return await recovery_use.recover(
+                self.rotation, vault_id, escrow_key, ask=ask,
+                key_change=lambda answer, typed, declined, record: self.rotation.rotate(
+                    vault_id, ask=answer, typed=typed, turned_down=declined, record=record))
+        switch = getattr(self.vaults, "_switch", None)
+        if switch is not None and switch.ready and escrow_key.strip().upper().startswith("SVTR2"):  # a step back
+            raise VaultUserError(NEWER_KEY_OLDER_VAULT)
+        # An app that reads the newer format judges such an answer itself, at the read.
+        if (switch is None or not switch.ready) and needs_app_update(vault, switch):
             raise _update_needed(vault)
         identity = current_identity(self.store)
+        self.vaults.require_own_not_reported(vault, identity)
         raw_key = bytearray(crypto.parse_recovery_key(escrow_key, prefix="SVTR1"))
         try:
             enc_public_key = crypto.x25519_public(bytes(raw_key))
@@ -3531,6 +4358,11 @@ class VaultCommandService:
                     },
                 },
             )
+        except APIError as exc:
+            # Let in since the check above, or the list did not say so: the same words.
+            if exc.code != "already_granted":
+                raise
+            raise VaultUserError(_ALREADY_OPEN) from exc
         finally:
             for index in range(len(raw_key)):
                 raw_key[index] = 0
@@ -3584,6 +4416,15 @@ class VaultCommandService:
             raise VaultStateError("pending device approval has expired")
         return deadline
 
+    @classmethod
+    def _reset_expired(cls, value: Any) -> bool:
+        """Whether the deadline *value* has passed; false where it cannot be read."""
+        try:
+            parsed = datetime_module.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            return parsed <= datetime_module.datetime.now(datetime_module.timezone.utc)
+        except (ValueError, TypeError):
+            return False
+
     @staticmethod
     def _reset_deadline(value: Any) -> datetime_module.datetime:
         if not isinstance(value, str) or not value:
@@ -3626,7 +4467,7 @@ class VaultCommandService:
 
     def _earlier_identities(self, vault: Mapping[str, Any]) -> dict[Any, list[dict[str, Any]]]:
         """Verified identities in the vault that are no longer a member's current one, by user id."""
-        identities = vault.get("identities", {})
+        identities = identities_of(vault, {})
         if not isinstance(identities, Mapping):
             return {}
         active = self.vaults._active_identity_ids(vault)
@@ -3634,12 +4475,16 @@ class VaultCommandService:
         for key, identity in identities.items():
             if not isinstance(identity, Mapping) or str(identity.get("identity_id")) != str(key) or str(key) in active:
                 continue
-            fingerprint = self.pins.verify_identity(identity)
+            self.pins.verify_identity(identity)
             approved_here = self.pins.is_pinned(identity)
+            numbers, more, _note = self._member_numbers(vault, identity)
+            if not approved_here and more:
+                more = safety_numbers.json_fields(None)
             # A number this computer does not trust is never read out from here.
             found.setdefault(identity.get("user_id"), []).append({
+                **more,
                 "identity_id": str(key),
-                "safety_number": crypto.safety_number(fingerprint) if approved_here else None,
+                "safety_number": numbers if approved_here else None,
                 "approved_here": approved_here,
             })
         return found
@@ -3684,7 +4529,7 @@ class VaultCommandService:
 
     @staticmethod
     def _identity_in_vault(vault: Mapping[str, Any], identity_id: str) -> Mapping[str, Any] | None:
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         if isinstance(identities, Mapping):
             identity = identities.get(identity_id)
             return identity if isinstance(identity, Mapping) else None
@@ -3713,14 +4558,14 @@ class VaultCommandService:
         for escrow in vault.get("escrow", []):
             if isinstance(escrow, Mapping) and self._b64(escrow.get("enc_public_key"), "escrow.enc_public_key") == enc_public_key:
                 return escrow
-        raise VaultStateError("the supplied escrow key is not registered for this vault")
+        raise VaultStateError(ESCROW_KEY_NOT_REGISTERED)
 
     def _verify_escrow_grant(
         self, vault: Mapping[str, Any], grant: Mapping[str, Any], escrow_id: str,
         escrow_public: bytes, escrow_secret: bytes, version: Mapping[str, Any],
     ) -> bytes:
         granter_id = grant.get("granter_identity_id")
-        identities = vault.get("identities")
+        identities = identities_of(vault)
         granter = identities.get(granter_id) if isinstance(identities, Mapping) else None
         if not isinstance(granter, Mapping) or not self.pins.is_pinned(granter):
             raise VaultStateError("escrow grant signer is not a pinned vault identity")
@@ -4328,10 +5173,7 @@ class VaultCommandService:
             lease.close()
         self._leases.clear()
         self.identity.discard_pending_device()
-        pending_reset = self._pending_identity_reset
-        self._pending_identity_reset = None
-        if pending_reset is not None:
-            self.identity.discard_reset_replacement(pending_reset.replacement)
+        self._drop_waiting_reset()
         # ``IdentityStore.wipe`` removes durable custody. Normal runtime
         # shutdown only clears decrypted process memory.
         self.store.lock()

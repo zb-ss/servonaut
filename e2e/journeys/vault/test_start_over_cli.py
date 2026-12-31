@@ -146,7 +146,7 @@ def test_a_lost_answer_is_finished_by_the_next_run_and_seen_elsewhere(
         env=env, cwd=other.base, size=(200, 50))
     screen = _PlainText()
     try:
-        _read_until(master, screen, lambda t: "recovery key:" in t, time.monotonic() + 30, "the key prompt")
+        _read_until(master, screen, lambda t: "recovery key (starts with" in t, time.monotonic() + 30, "the key prompt")
         os.write(master, f"{recovery_key}\n".encode())
         _read_until(master, screen, lambda _t: False, time.monotonic() + 30, "recovery to end")
         assert process.wait(timeout=30) == 0, screen.text
@@ -171,11 +171,11 @@ def test_a_dry_run_that_finds_the_vault_gone_says_what_to_do(journey, fake_cloud
     dry = cli(home, "vault", "start-over", "--dry-run")
 
     assert dry.returncode == 0, dry.describe()
-    for said in ("already removed", "vault create --name Personal", "Set up Memory Sync", "Config sync"):
-        assert said in dry.stdout, dry.describe()
-    assert _listed(cli, home) == []
+    assert "still to be finished" in dry.stdout and "Nothing was changed." in dry.stdout, dry.describe()
     returncode, text = _at_terminal(journey, home, servonaut_cmd, "vault", "start-over")
-    assert returncode == 1 and "You have no personal vault" in text, text
+    assert returncode == 0 and "already removed. Finishing on this computer." in text, text
+    for said in ("Set up Memory Sync", "Config sync"):
+        assert said in text, text
     assert len(_discards(fake_cloud)) == 1 and seeded["vault_id"] not in fake_cloud.vault._vaults
 
 
@@ -188,7 +188,7 @@ def test_a_dry_run_by_name_after_a_lost_answer(journey, fake_cloud, cli, account
 
     dry = cli(home, "vault", "start-over", "--dry-run", "--vault", _NAME)
 
-    assert dry.returncode == 0 and "already removed" in dry.stdout, dry.describe()
+    assert dry.returncode == 0 and "still to be finished" in dry.stdout, dry.describe()
     assert "Nothing was removed" not in dry.stdout + dry.stderr, dry.describe()
 
 

@@ -144,10 +144,10 @@ def test_only_a_verified_wheel_is_written(wheel, digest, error):
     b"a==1" + (b" \\\n    --hash=sha256:" + b"a" * 64) * 12_000,
 ], ids=["name", "hyphens", "spaces", "marker", "quotes", "hashes"])
 def test_a_file_of_the_full_size_is_refused_quickly(data):
-    started = time.perf_counter()
+    started = time.process_time()
     with pytest.raises(LockError):
         parse_lock(data[:LOCK_MAX_BYTES], max_pins=_MAX_PINS)
-    assert time.perf_counter() - started < 5
+    assert time.process_time() - started < 5
 
 
 def test_nothing_but_a_refusal_leaves_the_parser():

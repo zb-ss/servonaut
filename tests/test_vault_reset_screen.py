@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from textual.widgets import Static
+from textual.widgets import Button, Static
 
 from servonaut.screens.confirm_action import ConfirmActionScreen
 from servonaut.services.api_client import APIError
@@ -187,3 +187,58 @@ async def test_losing_every_device_shows_what_is_at_stake_and_the_recovery_key_f
         drawn = " ".join(" ".join(
             "".join(segment.text for segment in strip)[area.x:area.right] for strip in strips).split())
         assert "you are the only one who can open it" in drawn and "cancel and use Recover" in drawn
+
+
+_REQUESTED = {"requested_at": "2026-01-05T10:00:00Z", "expires_at": "2026-01-06T10:00:00Z"}
+_APPROVE = "approve this one"
+
+
+class _Elsewhere(_OnboardingService):
+    """A computer without the identity: after a reset was asked for, or finished in the browser."""
+
+    def __init__(self, *, used: bool, waiting: bool) -> None:
+        super().__init__()
+        self.used, self.waiting = used, waiting
+
+    async def status(self):
+        device = {"device_id": "d1", "name": "web-1", "status": "active",
+                  "last_seen_at": "2026-01-01T10:00:00Z" if self.used else None}
+        remote = {"identity": {"identity_id": "i", "trust_status": "confirmed"}, "devices": [device],
+                  "pending_reset": _REQUESTED if self.waiting else None}
+        return {"remote": remote, "local_identity": None, "fingerprint": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(100, 30), (160, 50)])
+@pytest.mark.parametrize("used, waiting", [(True, True), (False, True), (False, False), (True, False)],
+                         ids=["reset-waits", "waits-unused", "nobody-can-approve", "another-device"])
+async def test_a_computer_without_the_identity_names_what_can_be_done(size, used, waiting):
+    app = _StyledVaultHost(_Elsewhere(used=used, waiting=waiting))
+    async with app.run_test(size=size) as pilot:
+        await wait_until(lambda: getattr(app.screen, "_identity_state", "") == "remote_identity"
+                         and not app.screen._busy_work)
+        await pilot.pause()
+        screen = app.screen
+        said = _status(screen)
+        newer = screen._newer_on()
+        assert ("A reset of your vault identity was requested on" in said) is waiting
+        asked = ("Confirm it with the link in the e-mail, or cancel it there if you did not ask for it. Once it is "
+                 f"finished, choose Recover here and enter your new {'identity ' if newer else ''}recovery key.")
+        assert (asked in said) is waiting
+        assert (_APPROVE in said) is (used and not waiting)
+        assert ("Add device" in said) is (used and not waiting)
+        if not waiting:
+            assert "Choose Recover" in said
+        step = str(screen.query_one("#vault_next_step", Static).render())
+        if waiting:
+            assert step == "Next: Confirm or cancel the reset in the e-mail"
+            assert screen.focused not in list(screen.query("#vault_actions Button"))
+        else:
+            assert step == ("Next: Add device" if used else "Next: Recover")
+            assert screen.focused is screen.query_one(f"#vault_{'add_device' if used else 'recover'}", Button)
+        assert not screen.query_one("#vault_recover", Button).disabled
+        add, hidden = screen.query_one("#vault_add_device", Button), not (used or waiting)
+        assert add.display is not hidden and add.disabled is hidden, "nobody could approve it"
+        assert (screen.check_action("press_button", ("vault_add_device",)) is False) is hidden
+        status = screen.query_one("#vault_status", Static)
+        assert status.region.height >= status.get_content_height(status.container_size, app.size, status.region.width)

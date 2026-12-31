@@ -8,17 +8,19 @@ from __future__ import annotations
 
 import base64
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from servonaut.services.api_client import APIError
 
 from . import crypto
-from .display import terminal_safe
+from .display import command_word, terminal_safe
 from .errors import VaultUserError
-from .reported_holder import reported_identity_ids
 from .roster_pins import decode_b64
+from .removed_keys import (
+    Revocation, excluded_ids, listed_rows, may_remove, remove_command, revocation, unreadable_sentence,
+)
 from .team_vault_client import (
     TeamVaultClient,
     identity_signing_seed,
@@ -43,6 +45,17 @@ class RecoveryKeyGrants:
     failed: list[str] = field(default_factory=list)  # still cannot
 
 
+class ShownRecoveryKey(str):
+    """A printed recovery key for its one showing, with the short id that belongs on its sheet."""
+
+    short_id: str
+
+    def __new__(cls, printed: str, key_id: str) -> "ShownRecoveryKey":
+        shown = super().__new__(cls, printed)
+        shown.short_id = key_id
+        return shown
+
+
 def check_label(label: Any) -> None:
     if (
         not isinstance(label, str) or not 1 <= len(label) <= MAX_LABEL_LENGTH
@@ -51,16 +64,57 @@ def check_label(label: Any) -> None:
         raise VaultUserError(LABEL_REFUSED)
 
 
-def keys_of_reported_identities(vault: Mapping[str, Any], escrow_ids: Collection[str]) -> list[dict[str, str]]:
-    """Which of the recovery keys in *escrow_ids* a reported identity registered."""
-    reported = reported_identity_ids(vault)
-    found: list[dict[str, str]] = []
-    for row in vault.get("escrow") or []:
-        if not isinstance(row, Mapping) or str(row.get("escrow_id")) not in escrow_ids:
+def _sealing_key(row: Mapping[str, Any]) -> Any:
+    """What the first format seals to; whatever else a row lists is nothing it uses."""
+    return row.get("enc_public_key")
+
+
+def keys_of_reported_identities(
+    vault: Mapping[str, Any], escrow_ids: Collection[str], reported: Collection[str], *,
+    now: Mapping[str, Any] | None, signers: Mapping[str, str] | None = None,
+    public_keys: Callable[[Mapping[str, Any]], Any] = _sealing_key,
+) -> list[dict[str, str]]:
+    """Which of the recovery keys in *escrow_ids* were registered with an identity in *reported*.
+
+    *vault* is the one these keys were checked in and sealed to from.  *signers*
+    says whose signature was verified, where the list may name somebody else.
+    *now* is the vault as it was read after that; ``None``: no read of it is that new.
+    *public_keys* reads what the vault's format seals to from a row.
+
+    Each row says what helps by one command.  A key is removed by its ID, so
+    ``remove_command`` is there only where *now* still lists this very key under
+    it (``""``: the reader may not remove it).  ``change_command``: it does not,
+    so the vault key is changed again.  ``check_command``: nobody knows, so the
+    list is looked at first.
+    """
+    signers, found = signers or {}, []
+    vault_word = command_word(vault.get("vault_id"))
+    for row in listed_rows(vault):
+        escrow_id = str(row.get("escrow_id"))
+        # A removed copy of a kept key shares its ID and is not that key.
+        if escrow_id not in escrow_ids or revocation(row) is Revocation.REMOVED:
             continue
-        if str(row.get("owner_identity_id")) in reported:
-            found.append({"escrow_id": str(row["escrow_id"]), "label": str(row.get("label", ""))})
+        if signers.get(escrow_id, str(row.get("owner_identity_id"))) not in reported:
+            continue
+        key = {"escrow_id": escrow_id, "label": str(row.get("label") or ""), "remove_command": ""}
+        if now is None:
+            key["check_command"] = f"`servonaut vault escrow list --vault {vault_word}`"
+        elif not _still_listed(row, now, public_keys):
+            key["change_command"] = f"`servonaut vault rotate --vault {vault_word}`"
+        elif may_remove(vault):
+            key["remove_command"] = remove_command(vault, escrow_id)
+        found.append(key)
     return found
+
+
+def _still_listed(
+    row: Mapping[str, Any], vault: Mapping[str, Any], public_keys: Callable[[Mapping[str, Any]], Any],
+) -> bool:
+    """Whether the ID of *row* stands for this very key in *vault*, and for no other."""
+    sealed_to = public_keys(row)
+    under = [other for other in listed_rows(vault) if str(other.get("escrow_id")) == str(row.get("escrow_id"))
+             and revocation(other) is not Revocation.REMOVED]
+    return sealed_to is not None and bool(under) and all(public_keys(other) == sealed_to for other in under)
 
 
 def signature_valid(vault_id: str, row: Mapping[str, Any], owner_public: bytes) -> bool:
@@ -102,10 +156,12 @@ def keys_needing_grant(vault: Mapping[str, Any], identity: Any) -> list[tuple[st
     keys: list[tuple[str, bytes]] = []
     for row in vault.get("escrow") or []:
         if (
-            not isinstance(row, Mapping) or row.get("revoked_at") is not None
+            not isinstance(row, Mapping) or revocation(row) is Revocation.REMOVED
             or str(row.get("owner_identity_id")) != str(identity.identity_id)
         ):
             continue
+        if revocation(row) is Revocation.UNREADABLE:
+            raise VaultUserError(unreadable_sentence(vault, row, granting=True))
         # A service that does not say yet leaves it open: granting again is harmless.
         granted = row.get("granted_version")
         if type(granted) is int and type(current) is int and granted >= current:
@@ -118,7 +174,14 @@ def keys_needing_grant(vault: Mapping[str, Any], identity: Any) -> list[tuple[st
 async def grant_recovery_keys(
     vaults: TeamVaultClient, vault: Mapping[str, Any], keys: Collection[tuple[str, bytes]], identity: Any,
 ) -> RecoveryKeyGrants:
-    """Seal the current vault key to *keys*; a vault key changed meanwhile is read once more."""
+    """Seal the current vault key to *keys*; a vault key changed meanwhile is read once more.
+
+    A key removed on this computer, or one that vanished and is listed again, is left out.
+    """
+    gone = excluded_ids(vaults, str(vault["vault_id"]))
+    keys = [(escrow_id, enc_key) for escrow_id, enc_key in keys if escrow_id not in gone]
+    if not keys:
+        return RecoveryKeyGrants()
     try:
         answer = await _send(vaults, vault, keys, identity)
     except APIError as exc:
@@ -135,6 +198,9 @@ async def _send(
     require_current_grant(vault)
     # Nothing is sealed with a vault key that still has to be changed.
     vaults.require_no_key_change_due(str(vault["vault_id"]))
+    may_write = getattr(vaults, "require_may_write", None)
+    if may_write is not None:
+        may_write(vault)
     version = int(vault["current_version"])
     record = next(item for item in vault["versions"] if int(item["version"]) == version)
     public_key = decode_b64(record["public_key"], "version.public_key")

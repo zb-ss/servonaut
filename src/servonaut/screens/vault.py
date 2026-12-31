@@ -10,8 +10,10 @@ import asyncio
 import contextlib
 import logging
 import math
+import re
 import secrets
 import time
+from dataclasses import replace
 from pathlib import Path
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, Optional
@@ -31,18 +33,34 @@ from textual.widgets.selection_list import Selection
 from textual.timer import Timer
 from textual.worker import Worker
 
+from servonaut.screens._vault_command_words import as_sentence, cause_words, failure_words, names_of, said_words
+from servonaut.services.vault.crypto_v2 import RECOVERY_KEY_PREFIXES
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
+from servonaut.utils.vault_demo import (
+    learn, learn_create_choices, learn_devices, learn_ids, learn_people, learn_server_choices,
+    learn_team_choices, learn_vaults, stand_in, vault_text,
+)
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._vault_devices_part import NewerDevicesPart
+from servonaut.screens._vault_key_change_part import KeyChangePart
+from servonaut.screens._vault_recover_part import RecoverVaultPart
+from servonaut.screens._vault_recovery_keys_part import RecoveryKeysPart
+from servonaut.screens._vault_status_part import NewerStatusPart
+from servonaut.screens._vault_upgrade_part import UpgradePart
+from servonaut.screens import _vault_reset_wait as reset_wait
 from servonaut.screens._vault_reset import (
     confirm_reset, let_in_message, replaced_recovery_key_message, spent_recovery_key_message,
 )
 from servonaut.screens.confirm_action import ConfirmActionScreen
+from servonaut.screens.vault_first_recipients import NamingConfirmScreen
 from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._demo_resolve import UNRESOLVED_MESSAGE, real_fleet_rows, team_rows
+from servonaut.screens._numbers_hidden import approval_button, numbers_hidden, numbers_note, refuse_hidden_numbers, sync_approval
 from servonaut.screens._batch_status import failure_details
 from servonaut.screens._vault_bind import apply_vault_binding, format_vault_bind_error
+from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.screens.bulk_action import BulkActionModal, BulkPreset
 from servonaut.screens.vault_rename_key_modal import VaultRenameKeyModal
 from servonaut.screens.vault_start_over import (
@@ -53,26 +71,37 @@ from servonaut.screens.vault_start_over import (
 )
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError
 from servonaut.services.client_identity import format_update_required_message
-from servonaut.screens._vault_blocked import blocked_sentence, state_word
+from servonaut.screens._vault_next_part import RECOVER, NextStepPart, nothing_left_to_confirm
+from servonaut.screens._vault_blocked import blocked_sentence, state_word, unfinished_sentence
 from servonaut.services.vault.reset_impact import ResetImpact
+from servonaut.services import format2_switch
 from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.ca_certificates import when_label
-from servonaut.services.vault.app_update import needs_app_update
+from servonaut.services.vault.change_record import KeyChange
+from servonaut.services.vault.app_update import client_switch, needs_app_update
 from servonaut.services.vault.role_limits import refused_by_role
-from servonaut.services.vault.start_over import is_closed_personal, offer, vault_state
+from servonaut.services.vault.start_over import key_change_out_of_reach, offer, shows_newer_format, vault_state
 from servonaut.services.vault.display import (
-    safety_number,
-    approval_title, device_status_label, exposure_subject, grant_summary, markup_literal, member_approval_lines, may_change_vault_key, vault_allows, key_change_refusal, own_identity_reported, role_label, roster_status_label,
-    key_change_required,
+    IdentityApprovalRequest, approval_title, device_status_label, exposure_subject, grant_summary,
+    key_change_refusal, key_change_required, markup_literal, may_change_vault_key, member_approval_lines,
+    own_identity_reported, registered_question_who, role_label, roster_status_label, vault_allows,
     rotation_summary, ssh_rotation_failure, vault_key_rotated_first,
-    strip_terminal_controls, terminal_safe,
+    shown_text, strip_terminal_controls, terminal_safe,
 )
-from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded
+from servonaut.services.vault.safety_numbers import (
+    NUMBER_LINES, UNCHECKED_REASON, Numbers, State, of_hex, without_numbers,
+)
+from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnfinished
 from servonaut.services.vault.errors import (
-    APP_KEY_NOT_SHOWN, VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure, vault_failure_reason,
+    APP_KEY_NOT_SHOWN, RECOVERY_KEY_NOT_A_KEY, RECOVERY_KEY_NOT_THIS_IDENTITY, RECOVERY_KEY_TYPO, key_change_of,
+    VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure,
+    VaultDeviceRejected,
 )
+from servonaut.services.vault.identity_client import RecoveryKeyMismatchError
 from servonaut.services.vault.identity_store import home_relative
+from servonaut.services.vault.pending_reset import AWAITING_RESET, pending_reset, with_reset_device
 from servonaut.services.vault.items import APP_KEY_LABELS
+from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.duplicates import copy_state, created_time, duplicate_copies
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.filterable_selection import SortOrder
@@ -91,6 +120,8 @@ from servonaut.widgets.redrawn_table import RedrawnTable
 
 logger = logging.getLogger(__name__)
 
+_STRAIGHT_QUOTES = re.compile('"([^"\n]*)"')
+
 _ITEM_NAME_DISPLAY_MAX = 60
 
 # The views of the records table: button id, words, key hint, short words.
@@ -100,6 +131,7 @@ _VIEW_TABS = (
     ("vault_devices", tr("Devices"), "d", None),
     ("vault_roster", tr("Members"), "m", None),
     ("vault_exposures", tr("Exposures"), "e", None),
+    ("vault_recovery_keys", tr("Recovery keys"), "j", tr("Recovery")),
 )
 # Why an exposure was opened, by the service's code.
 _EXPOSURE_REASON = {
@@ -113,10 +145,11 @@ _EXPOSURE_REASON = {
 _VIEW_FOR_MODE = {
     "vaults": "vault_vaults", "items": "vault_items", "devices": "vault_devices",
     "roster": "vault_roster", "exposures": "vault_exposures", "rotation": "vault_exposures",
+    "recovery_keys": "vault_recovery_keys",
 }
 _COUNT_KEY_FOR_HEADING = {
     "vaults": "vault_vaults", "items": "vault_items", "devices": "vault_devices",
-    "roster": "vault_roster", "exposures": "vault_exposures",
+    "roster": "vault_roster", "exposures": "vault_exposures", "recovery_keys": "vault_recovery_keys",
 }
 # The app remembers the last view for the session, so reopening the screen returns to it.
 # Seconds the cursor rests before the inspector shows the new row.
@@ -125,7 +158,7 @@ _LAST_VIEW_ATTR = "vault_last_view"
 _LAST_VAULT_ATTR = "vault_last_vault"
 # The inspector's groups in their usual order; the group holding the suggested next step leads.
 _GROUP_ORDER = (
-    "vault_onboarding_group", "vault_keys_group", "vault_identity_group",
+    "vault_onboarding_group", "vault_keys_group", "vault_recovery_group", "vault_identity_group",
     "vault_maintenance_group", "vault_danger_group",
 )
 # Off while the selected vault takes a newer version to open; its facts say why. Items,
@@ -133,6 +166,7 @@ _GROUP_ORDER = (
 _ACTIONS_NEEDING_THE_VAULT_KEY = (
     "vault_import", "vault_bind_key", "vault_grants", "vault_rotate", "vault_reveal", "vault_rename_key",
     "vault_delete_key", "vault_delete_keys", "vault_resolve_exposure", "vault_rotate_exposure",
+    "vault_new_recovery_key", "vault_upgrade",
 )
 # The vault permission each of these actions needs; without it the action is off, and not
 # offered at all when the reader's role is why. "Process grants" is not one of them: a member
@@ -154,6 +188,7 @@ _FIXED_ROLES = frozenset({
     "vault_rotate", "vault_recovery_rotate", "vault_reset", "vault_delete_key",
     "vault_start_over", "vault_lost_devices",
     "vault_delete_keys", "vault_rotate_exposure", "vault_cancel_wait",
+    "vault_upgrade", "vault_remove_recovery_key",
 })
 _KIND_WORD = {"personal": trc("vault kind", "personal"), "team": trc("vault kind", "team")}
 # The line naming the suggested next step, by the button that performs it.
@@ -166,9 +201,25 @@ _NEXT_STEP = {
     "vault_create": tr("Next: Create vault"),
     "vault_check_link": tr("Next: I opened it: check now"),
     "vault_approve": tr("Next: Approve device"),
+    "vault_new_recovery_key": tr("Next: New recovery key"),
+    "vault_remove_recovery_key": tr("Next: Remove key"),
+    "vault_rotate": tr("Next: Change vault key"),
+    "vault_recover_vault": tr("Next: Recover this vault"),
 }
 # Views that act on one chosen vault; reopening them needs a vault to be selected.
-_SCOPED_VIEWS = ("vault_items", "vault_roster", "vault_exposures")
+_SCOPED_VIEWS = ("vault_items", "vault_roster", "vault_exposures", "vault_recovery_keys")
+# The controls only the newer vault format has, by the method that says whether one is offered.
+# Each is shown when its part lists it in ``SHOWN`` as well.
+_NEWER_OFFERS = {
+    "vault_recovery_keys": "_offers_recovery_keys",
+    "vault_new_recovery_key": "_offers_new_recovery_key",
+    "vault_remove_recovery_key": "_offers_remove_recovery_key",
+    "vault_upgrade": "_offers_upgrade",
+    "vault_recover_vault": "_offers_recover_vault",
+}
+
+
+_IDENTITY_KEY_REFUSALS = (RECOVERY_KEY_NOT_A_KEY, RECOVERY_KEY_TYPO, RECOVERY_KEY_NOT_THIS_IDENTITY)
 
 
 def _log_identity_failure(action: str, exc: BaseException) -> None:
@@ -193,11 +244,7 @@ def scrub_for_demo(app: Any, value: object) -> str:
     from the service or a teammate cannot send escape sequences to the
     terminal; line breaks and tabs stay.
     """
-    text = strip_terminal_controls(value)
-    redactor = getattr(app, "redaction_service", None)
-    if getattr(app, "demo_mode", False) and redactor is not None:
-        return str(redactor.scrub_stream(text))
-    return text
+    return vault_text(app, strip_terminal_controls(value))
 
 
 def _exposure_who(row: Mapping[str, Any]) -> str:
@@ -259,10 +306,20 @@ class VaultSecretPromptModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
     # Escape is the dialog's Cancel: the same button, so the same result.
     BINDINGS = [Binding("escape", "press_button('vault_secret_cancel')", tr("Cancel"), show=False)]
 
-    def __init__(self, title: str, prompt: str) -> None:
+    DEFAULT_CSS = """
+    VaultSecretPromptModal .vault-secret-error { width: 1fr; height: auto; color: $text-error; }
+    """
+
+    def __init__(
+        self, title: str, prompt: str, *, printed_key: bool = False, value: str = "", error: str = "",
+    ) -> None:
+        """*printed_key* keeps an empty field open; *value* and *error* are of a key that was refused."""
         super().__init__()
         self._title = title
         self._prompt = prompt
+        self._printed_key = printed_key
+        self._value = value
+        self._error = error
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -279,7 +336,13 @@ class VaultSecretPromptModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         )
 
     def on_mount(self) -> None:
-        self.query_one("#vault_secret_input", Input).focus()
+        field = self.query_one("#vault_secret_input", Input)
+        if self._value:  # never empties what is in the field already
+            field.value = self._value
+        field.focus()
+        if self._error:  # only then: the dialog looks as ever without it
+            entry = self.query_one(SecretInput)
+            entry.parent.mount(Static(self._error, classes="vault-secret-error", markup=False), after=entry)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Enter in the field is Continue."""
@@ -288,7 +351,9 @@ class VaultSecretPromptModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "vault_secret_continue":
-            self.dismiss(self.query_one("#vault_secret_input", Input).value or None)
+            value = self.query_one("#vault_secret_input", Input).value
+            if value or not self._printed_key:
+                self.dismiss(value or None)
         else:
             self.dismiss(None)
 
@@ -312,14 +377,25 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
     # Escape is the Cancel button: it sets was_cancelled the same way.
     BINDINGS = [Binding("escape", "press_button('vault_recovery_cancel')", tr("Cancel"), show=False)]
     # The key is shown once, so all of it is in view without scrolling. With the
-    # two re-entry fields and the buttons that needs 39 rows; a shorter terminal
-    # takes the shared compact chrome.
-    VERTICAL_BREAKPOINTS = [(0, DIALOG_MINIMAL), (39, DIALOG_ROOMY)]
+    # two re-entry fields, the buttons and a line about the sheet that needs 42
+    # rows; a shorter terminal takes the shared compact chrome.
+    VERTICAL_BREAKPOINTS = [(0, DIALOG_MINIMAL), (42, DIALOG_ROOMY)]
 
-    def __init__(self, recovery_key: str, *, cancel_hint: str = "") -> None:
+    def __init__(
+        self, recovery_key: str, *, cancel_hint: str = "", heading: str = "", sheet: str = "",
+        cancel: str = "", confirm: str = "",
+    ) -> None:
+        """*heading*, *cancel* and *confirm* replace the dialog's own words.
+
+        *sheet* is what to write on the paper above the key.
+        """
         super().__init__()
         self._recovery_key = recovery_key
         self._cancel_hint = cancel_hint
+        self._heading = heading
+        self._sheet = sheet
+        self._cancel_words = cancel
+        self._confirm_words = confirm
         self.was_cancelled = False
         self._groups = [part for part in recovery_key.replace(" ", "-").split("-") if part]
         # The leading format marker is public; proving it does not prove that
@@ -327,7 +403,7 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         # so the displayed group numbers match the key the user wrote down.
         secret_indices = [
             index for index, group in enumerate(self._groups)
-            if group.upper() not in {"SVRK1", "SVTR1"}
+            if group.upper() not in RECOVERY_KEY_PREFIXES
         ]
         self._checks = sorted(secrets.SystemRandom().sample(secret_indices, 2)) if len(secret_indices) >= 2 else []
 
@@ -340,11 +416,14 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
             [Static(self._cancel_hint, id="vault_recovery_cancel_hint", markup=False)]
             if self._cancel_hint else []
         )
+        sheet = [Static(self._sheet, id="vault_recovery_sheet", markup=False)] if self._sheet else []
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
-            heading=Static(tr("[bold]Record this recovery key offline. It will not be shown again.[/bold]")),
+            heading=Static(self._heading or tr(
+                "[bold]Record this recovery key offline. It will not be shown again.[/bold]")),
             body=DialogBody(
+                *sheet,
                 Static(markup_literal(_grouped_key(self._recovery_key)), id="vault_recovery_key"),
                 Static(tr("Groups are counted from the left; the first group is group 1."), id="vault_recovery_hint"),
             ),
@@ -353,8 +432,8 @@ class VaultRecoveryConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
             # body scrolls and would hide it on a short terminal.
             actions=DialogActions(
                 *hint,
-                Button(action_label(tr("Cancel"), "esc"), id="vault_recovery_cancel"),
-                Button(tr("Confirm"), id="vault_recovery_confirm"),
+                Button(action_label(self._cancel_words or tr("Cancel"), "esc"), id="vault_recovery_cancel"),
+                Button(self._confirm_words or tr("Confirm"), id="vault_recovery_confirm"),
             ),
             size="large", id="vault_recovery_confirm_modal",
         )
@@ -426,20 +505,34 @@ class VaultSasConfirmModal(ButtonKeysMixin, ModalScreen[bool]):
         super().__init__()
         self._sas = sas
 
+    def _sas_shown(self) -> str:
+        if numbers_hidden(self.app):
+            return tr("(hidden)")
+        return markup_literal(strip_terminal_controls(self._sas))
+
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(tr("[bold]Compare this safety number on both devices[/bold]")),
-            body=DialogBody(Static(markup_literal(strip_terminal_controls(self._sas)), id="vault_sas")),
+            body=DialogBody(Static(self._sas_shown(), id="vault_sas"), numbers_note()),
             actions=DialogActions(
                 Button(action_label(tr("Mismatch"), "n"), id="vault_sas_no"),
-                Button(tr("Matches"), id="vault_sas_yes"),
+                approval_button(self.app, Button(tr("Matches"), id="vault_sas_yes")),
             ),
             id="vault_sas_modal",
         )
 
+    def on_mount(self) -> None:
+        sync_approval(self, "#vault_sas_yes", "#vault_sas_no", hidden=numbers_hidden(self.app))
+
+    def refresh_after_demo_toggle(self) -> None:
+        self.query_one("#vault_sas", Static).update(self._sas_shown())
+        sync_approval(self, "#vault_sas_yes", "#vault_sas_no", hidden=numbers_hidden(self.app))
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "vault_sas_yes" and refuse_hidden_numbers(self.app):
+            return
         self.dismiss(event.button.id == "vault_sas_yes")
 
 
@@ -465,33 +558,108 @@ class VaultMemberApprovalModal(ButtonKeysMixin, ModalScreen[bool]):
         self._safety_number = safety_number
         self._changed = changed
 
+    def _learn_names(self) -> None:
+        learn_people(self.app, [self._entry])
+        learn(self.app, "person", getattr(self._entry, "seen_for", None))
+        learn(self.app, "vault", self._vault_name)
+
     def compose(self) -> ComposeResult:
+        self._learn_names()
         yield SafeHeader()
         yield DialogNotificationSpace()
-        title = approval_title(self._entry, self._changed)
-        body = [
-            Static(Text(scrub_for_demo(self.app, line)))
-            for line in self._lines if not line.startswith("Safety number:")  # not-ui: matches a service line
-        ]
-        named = [Static(literal(tr("Vault: {name}", name=self._vault_name)))] if self._vault_name else []
+        title, lines = self._title_and_lines()
+        body = [Static(Text(self._shown(line)), classes="-member-line") for line in lines]
+        named = [Static(literal(self._vault_line()), classes="-member-name")] if self._vault_name else []
         yield DialogFrame(
             heading=Static(f"[bold]{title}[/bold]"),
             body=DialogBody(*named, *body[:-1]),
-            status=Vertical(Static(Text(strip_terminal_controls(self._safety_number)), id="vault_member_sas"), body[-1]),
+            status=Vertical(Static(Text(self._numbers_shown()), id="vault_member_sas"), numbers_note(), body[-1]),
             actions=DialogActions(
                 Button(action_label(tr("Skip"), "esc"), id="vault_member_skip"),
-                Button(tr("Approve"), id="vault_member_approve", variant="warning" if self._changed else "primary"),
+                approval_button(self.app, Button(
+                    tr("Approve"), id="vault_member_approve", variant="warning" if self._changed else "primary")),
             ),
             size="large", id="vault_member_modal",
         )
 
+    def _shown(self, line: str) -> str:
+        """A line of the dialog; names are replaced in demo mode, and numbers where `_hides_numbers`."""
+        shown = scrub_for_demo(self.app, line)
+        return without_numbers(shown, tr("(hidden)")) if numbers_hidden(self.app) else shown
+
+    def _vault_line(self) -> str:
+        return tr("Vault: {name}", name=scrub_for_demo(self.app, self._vault_name))
+
+    def _numbers_shown(self) -> str:
+        """The number to compare and, where there are two, the older one under it."""
+        hidden = tr("(hidden)") if numbers_hidden(self.app) else ""
+        number = hidden or strip_terminal_controls(self._safety_number)
+        older = getattr(getattr(self._safety_number, "numbers", None), "older", "")
+        if not older:
+            return number
+        return "\n".join((number, tr("Older Servonaut apps show:"), hidden or older))
+
+    def refresh_after_demo_toggle(self) -> None:
+        _title, lines = self._title_and_lines()
+        for static, line in zip(self.query("#vault_member_modal Static.-member-line").results(Static), lines):
+            static.update(Text(self._shown(line)))
+        for static in self.query(".-member-name").results(Static):
+            static.update(literal(self._vault_line()))
+        self.query_one("#vault_member_sas", Static).update(Text(self._numbers_shown()))
+        self._sync_approval()
+
+    def _sync_approval(self) -> None:
+        sync_approval(self, "#vault_member_approve", "#vault_member_skip", hidden=numbers_hidden(self.app))
+
+    def _title_and_lines(self) -> tuple[str, list[str]]:
+        """The heading and the sentences above and below the safety number."""
+        entry = self._entry
+        if not (isinstance(entry, IdentityApprovalRequest) and entry.registered_again):
+            said = [line for line in self._lines if not line.startswith(NUMBER_LINES)]
+            return approval_title(entry, self._changed), said
+        about = self._about_the_numbers()
+        who = registered_question_who(entry)
+        first = who[:1].upper() + who[1:]
+        if not entry.seen_for:
+            return tr("Approve a vault identity that was registered again?"), [
+                tr("{who}'s vault identity was registered again, with the same keys you approved before.", who=first),
+                tr("Approve it only if {who} confirms that they did this.", who=who),
+                *about,
+            ]
+        if entry.seen_for_self:
+            said = [tr("This computer first saw this ID for {who} with other keys.", who=who)]
+        else:
+            said = [
+                tr("This computer first saw this ID for {other}.", other=entry.seen_for),
+                tr("One of the two was shown wrongly."),
+            ]
+        if entry.seen_number:
+            said.append(
+                tr("Safety number of the other keys: {number}", number=entry.seen_number) if entry.seen_for_self
+                else tr("Safety number of {other}: {number}", other=entry.seen_for, number=entry.seen_number))
+        return tr("Approve a vault identity under an ID seen before?"), [
+            *said, *about, tr("Compare this safety number with {who} before approving.", who=who)]
+
+    def _about_the_numbers(self) -> list[str]:
+        """What the service says under a number, for the questions written here."""
+        numbers = getattr(self._safety_number, "numbers", None)
+        if getattr(numbers, "older", ""):
+            return [tr("Compare the first number. If their Servonaut is older, it shows the second one.")]
+        if getattr(numbers, "state", None) is State.UNCHECKED:
+            return [tr("This computer can't check this person's newer keys, so this number doesn't cover them."),
+                    said_words(self.app, UNCHECKED_REASON)]
+        return []
+
     def on_mount(self) -> None:
         self.query_one("#vault_member_skip", Button).focus()
+        self._sync_approval()
 
     def action_skip(self) -> None:
         self.dismiss(False)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "vault_member_approve" and refuse_hidden_numbers(self.app):
+            return
         self.dismiss(event.button.id == "vault_member_approve")
 
 
@@ -509,15 +677,22 @@ class VaultPendingDeviceModal(ButtonKeysMixin, ModalScreen[bool]):
         super().__init__()
         self._device = device
 
-    def compose(self) -> ComposeResult:
-        name = str(self._device.get("device_name") or self._device.get("name") or tr("New device"))
+    def _device_line(self) -> str:
+        learn_devices(self.app, [self._device])
+        name = shown_text(self._device.get("device_name") or self._device.get("name") or "", tr("New device"))
         platform = str(self._device.get("platform") or tr("unknown platform"))
+        return markup_literal(vault_text(self.app, f"{terminal_safe(name)} · {terminal_safe(platform)}"))
+
+    def refresh_after_demo_toggle(self) -> None:
+        self.query_one("#vault_pending_device_name", Static).update(self._device_line())
+
+    def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
         yield DialogFrame(
             heading=Static(tr("[bold]A device is waiting for vault approval[/bold]")),
             body=DialogBody(
-                Static(markup_literal(f"{terminal_safe(name)} · {terminal_safe(platform)}")),
+                Static(self._device_line(), id="vault_pending_device_name"),
                 Static(tr("Review the device and compare its safety number before approving.")),
             ),
             actions=DialogActions(
@@ -666,6 +841,7 @@ class VaultSharedServerPicker(Vertical):
         select.set_options(self._labelled(choices))
         if any(value == kept for _label, value in choices):
             select.value = kept
+        select.mutate_reactive(Select.value)  # an unchanged value keeps its old words otherwise
 
     def _say(self, message: Optional[str]) -> None:
         self._message = message
@@ -705,10 +881,12 @@ class VaultSharedServerPicker(Vertical):
             self._say(tr("Vault services are unavailable in this session."))
             return
         try:
-            choices = self._choices(await _invoke(self._service, "team_choices"), "slug")
+            rows = await _invoke(self._service, "team_choices")
+            learn_team_choices(self.app, rows)
+            choices = self._choices(rows, "slug")
         except Exception as exc:
             select.prompt = tr("Teams unavailable")
-            self._say(tr("Could not load your teams ({reason}).", reason=vault_failure_reason(exc)))
+            self._say(tr("Could not load your teams ({reason}).", reason=failure_words(self.app, exc)))
             return
         if not choices:
             select.prompt = tr("No teams")
@@ -770,11 +948,13 @@ class VaultSharedServerPicker(Vertical):
 
     async def _load_servers_now(self, team: str) -> None:
         try:
-            choices = self._choices(await _invoke(self._service, "shared_server_choices", team=team), "server_id")
+            rows = await _invoke(self._service, "shared_server_choices", team=team)
+            learn_server_choices(self.app, rows)
+            choices = self._choices(rows, "server_id")
         except Exception as exc:
             if self.team == team:
                 self._clear_servers(tr("Servers unavailable"))
-                self._say(tr("Could not load this team's servers ({reason}).", reason=vault_failure_reason(exc)))
+                self._say(tr("Could not load this team's servers ({reason}).", reason=failure_words(self.app, exc)))
             return
         if self.team != team:  # the user chose another team meanwhile
             return
@@ -914,6 +1094,7 @@ class VaultImportedReferenceModal(ButtonKeysMixin, ModalScreen[Optional[dict[str
         self._references = references
 
     def _label(self, reference: Mapping[str, str], index: int) -> str:
+        learn(self.app, "key", reference.get("name"))
         name = reference.get("name") or tr("Imported Bitwarden SSH key {number}", number=index + 1)
         name = scrub_for_demo(self.app, terminal_safe(name))
         if len(name) > _ITEM_NAME_DISPLAY_MAX:
@@ -1075,6 +1256,20 @@ class VaultCreateModal(ButtonKeysMixin, ModalScreen[Optional[Mapping[str, Any]]]
         super().__init__()
         self._options = list(options)
 
+    def _shown_options(self) -> list[tuple[str, int]]:
+        learn_create_choices(self.app, self._options)
+        return [
+            (markup_literal(vault_text(self.app, terminal_safe(option.get("label") or ""))), index)
+            for index, option in enumerate(self._options)
+        ]
+
+    def refresh_after_demo_toggle(self) -> None:
+        target = self.query_one("#vault_create_target", Select)
+        chosen = target.value
+        target.set_options(self._shown_options())
+        target.value = chosen
+        target.mutate_reactive(Select.value)  # an unchanged value keeps its old words otherwise
+
     def compose(self) -> ComposeResult:
         yield SafeHeader()
         yield DialogNotificationSpace()
@@ -1086,8 +1281,7 @@ class VaultCreateModal(ButtonKeysMixin, ModalScreen[Optional[Mapping[str, Any]]]
                 id="vault_create_text",
             )),
             status=Select(
-                [(markup_literal(terminal_safe(option.get("label") or "")), index) for index, option in enumerate(self._options)],
-                value=0, allow_blank=False, id="vault_create_target",
+                self._shown_options(), value=0, allow_blank=False, id="vault_create_target",
             ),
             actions=DialogActions(
                 Button(action_label(tr("Cancel"), "esc"), id="vault_create_cancel"),
@@ -1131,10 +1325,28 @@ class VaultServerTargetModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, Any
     VaultServerTargetModal #vault_bind_target_confirm { width: auto; min-width: 12; }
     """
 
-    def __init__(self, options: list[tuple[str, dict[str, Any]]], *, team_mode: bool = False) -> None:
+    def __init__(
+        self, options: list[tuple[str, dict[str, Any]]], *, team_mode: bool = False,
+        label: Optional[Callable[[Mapping[str, Any]], str]] = None,
+    ) -> None:
+        """*label* names a row again when demo mode is switched."""
         super().__init__()
         self._options = list(options)
         self._team_mode = team_mode
+        self._label = label
+
+    def _shown_options(self) -> list[tuple[str, int]]:
+        return [
+            (markup_literal(terminal_safe(self._label(row) if self._label else label)), index)
+            for index, (label, row) in enumerate(self._options)
+        ]
+
+    def refresh_after_demo_toggle(self) -> None:
+        target = self.query_one("#vault_bind_target_select", Select)
+        chosen = target.value
+        target.set_options(self._shown_options())
+        target.value = chosen
+        target.mutate_reactive(Select.value)  # an unchanged value keeps its old words otherwise
 
     def compose(self) -> ComposeResult:
         yield SafeHeader()
@@ -1150,10 +1362,7 @@ class VaultServerTargetModal(ButtonKeysMixin, ModalScreen[Optional[dict[str, Any
                 )
             ),
             status=Select(
-                [
-                    (markup_literal(terminal_safe(label)), index)
-                    for index, (label, _row) in enumerate(self._options)
-                ],
+                self._shown_options(),
                 value=0,
                 allow_blank=False,
                 id="vault_bind_target_select",
@@ -1203,10 +1412,11 @@ class VaultAddDeviceModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
         Binding("r", "press_button('vault_add_device_recover')", tr("Use Recover instead"), show=False),
     ]
 
-    def __init__(self, device_name: str, *, key_file_missing: bool) -> None:
+    def __init__(self, device_name: str, *, key_file_missing: bool, newer: bool = False) -> None:
         super().__init__()
         self._device_name = device_name
         self._key_file_missing = key_file_missing
+        self._newer = newer  # names the identity recovery key, not just "recovery key"
 
     def compose(self) -> ComposeResult:
         yield DialogNotificationSpace()
@@ -1242,18 +1452,23 @@ class VaultAddDeviceModal(ButtonKeysMixin, ModalScreen[Optional[str]]):
 
     def _other_way(self) -> str:
         if self._key_file_missing:
+            if self._newer:
+                return tr("This computer used your vault before, but its vault key file is missing. Unless another "
+                          "device still has your vault unlocked, choose Recover and enter your identity recovery key.")
             return (
                 tr("This computer used your vault before, but its vault key file is missing. Unless another "
                 "device still has your vault unlocked, choose Recover and enter your recovery key.")
             )
+        if self._newer:
+            return tr("No other device with your vault unlocked? Use Recover with your identity recovery key instead.")
         return tr("No other device with your vault unlocked? Use Recover with your recovery key instead.")
 
     def _shown_name(self) -> str:
+        learn(self.app, "device", self._device_name)
         return _hide_device_name(self.app, scrub_for_demo(self.app, self._device_name), self._device_name)
 
     def refresh_after_demo_toggle(self) -> None:
-        name = _hide_device_name(self.app, scrub_for_demo(self.app, self._device_name), self._device_name)
-        self.query_one("#vault_add_device_steps", Static).update(self._steps(name))
+        self.query_one("#vault_add_device_steps", Static).update(self._steps(self._shown_name()))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         choices = {"vault_add_device_start": "start", "vault_add_device_recover": "recover"}
@@ -1278,8 +1493,14 @@ class _RunningWork:
 
 
 def _hide_device_name(app: Any, text: str, device_name: Optional[str]) -> str:
-    """In demo mode, name this computer generically: its host name is personal."""
+    """The add-this-computer dialog's name for it in demo mode: a host name is personal.
+
+    Only for that dialog's own name: elsewhere another device may be named alike.
+    """
     if device_name and getattr(app, "demo_mode", False):
+        redactor = getattr(app, "redaction_service", None)
+        shown = redactor.scrub_stream(device_name) if redactor is not None else device_name
+        text = text.replace(shown, tr("this computer"))
         return text.replace(device_name, tr("this computer"))
     return text
 
@@ -1299,7 +1520,12 @@ def _device_name(service: Any) -> str:
     return name if isinstance(name, str) and name else "this computer"  # not-ui: registered device name
 
 
-async def _cancel_pending_device(service: Any) -> None:
+def _computer_keys_saved(service: Any) -> str | None:
+    state = getattr(service, "computer_keys_saved", None)
+    return state if state in ("added", "owed") else None
+
+
+async def _cancel_pending_device(service: Any, *, remove_saved: bool = False) -> None:
     """Withdraw this computer's unapproved device and destroy its keys.
 
     Shielded, so leaving the screen (which cancels its worker) cannot cut the
@@ -1309,7 +1535,7 @@ async def _cancel_pending_device(service: Any) -> None:
     if not callable(cancel):
         return
     with contextlib.suppress(Exception):
-        result = cancel()
+        result = cancel(remove_saved=True) if remove_saved else cancel()
         if hasattr(result, "__await__"):
             await asyncio.shield(result)
 
@@ -1324,7 +1550,10 @@ def _names_local_identity(status: Mapping[str, Any]) -> bool:
 _NEEDS_THIS_DEVICE = ("remote_identity", "custody_missing", "device_removed")
 
 
-class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
+class VaultScreen(
+    KeyChangePart, UpgradePart, NextStepPart, NewerStatusPart, RecoveryKeysPart, NewerDevicesPart, RecoverVaultPart,
+    ButtonKeysMixin, WorkspaceScreen,
+):
     """Full-screen vault metadata, device state, and exposure entry point."""
 
     CHAT_REFLOW = True
@@ -1341,8 +1570,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     VaultScreen #vault_cancel_wait { display: none; min-width: 16; }
     VaultScreen #vault_cancel_wait.-shown { display: block; }
     VaultScreen #vault_bind_key { width: 1fr; }
+    VaultScreen .vault-newer { display: none; }
     VaultScreen .-not-allowed { display: none; }
+    VaultScreen .-nothing-to-approve, VaultScreen .-no-lost-device { display: none; }
+    VaultScreen .-reset-waits, VaultScreen .-nobody-approves { display: none; }
     """
+
+    _reset_waits_elsewhere = False  # a reset another computer asked for, where this one has no identity
+    _reset_asked_here = False  # that reset is the one noted here: it is only confirmed, not judged
+    _nobody_approves = False  # no device could approve this one, so only the recovery key brings the identity here
 
     BINDINGS = [
         Binding("escape", "back", tr("Back"), show=True),
@@ -1373,6 +1609,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         Binding("X", "press_button('vault_reset')", tr("Reset identity"), show=False),
         Binding("N", "press_button('vault_start_over')", tr("Start over"), show=False),
         Binding("D", "press_button('vault_delete_keys')", tr("Delete multiple"), show=False),
+        Binding("j", "recovery_keys", tr("Recovery keys"), show=False),
+        Binding("h", "press_button('vault_new_recovery_key')", tr("New recovery key"), show=False),
+        Binding("z", "press_button('vault_remove_recovery_key')", tr("Remove key"), show=False),
+        Binding("U", "press_button('vault_upgrade')", tr("Stronger encryption"), show=False),
+        Binding("V", "press_button('vault_recover_vault')", tr("Recover this vault"), show=False),
         # Tried when the binding above for the same key is off.
         *(Binding(key, f"role_refusal('{button_id}')", show=False) for key, button_id in _GUARDED_KEYS.items()),
     ]
@@ -1382,10 +1623,14 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         "vault_rotate_exposure", "vault_devices", "vault_approve", "vault_recovery_rotate",
         "vault_reset", "vault_import", "vault_auto_bind", "vault_bind_key", "vault_roster", "vault_grants", "vault_rotate",
         "vault_rename_key", "vault_delete_key", "vault_delete_keys",
+        "vault_recovery_keys", "vault_new_recovery_key", "vault_remove_recovery_key", "vault_upgrade",
+        "vault_recover_vault",
     )
 
     # Footer keys that open vault records: offered only once the identity is ready.
-    _READY_KEYS = frozenset({"vaults", "items", "reveal", "exposures", "devices", "roster", "grants"})
+    _READY_KEYS = frozenset({
+        "vaults", "items", "reveal", "exposures", "devices", "roster", "grants", "recovery_keys",
+    })
 
     def __init__(self) -> None:
         super().__init__()
@@ -1401,6 +1646,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._key_names: dict[str, Optional[str]] = {}
         self._devices: list[dict[str, Any]] = []
         self._exposures: list[dict[str, Any]] = []
+        self._recovery_keys: list[dict[str, Any]] = []
         self._selected_vault_id: Optional[str] = None
         self._identity_state = "loading"
         self._status_raw = tr("Loading encrypted vault metadata…")
@@ -1409,10 +1655,20 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._rotation_hosts: list[dict[str, Any]] = []
         # Work in progress, newest last; actions stay disabled while any runs.
         self._busy_work: list[_RunningWork] = []
+        # What the last read said; a new action goes back to it.
+        self._standing_status: Optional[str] = None
+        self._focused_next: Optional[Button] = None
+        # The record whose details are shown, to tell another one from a redraw.
+        self._details_record: Optional[tuple[str, Optional[str], int]] = None
         self._deletion_review_active = False
         # Set while a wait can be stopped from the screen (Add device).
         self._stop_waiting: Optional[Callable[[], None]] = None
         self._add_device_worker: Optional[Worker[None]] = None
+        self._stopped_adding = False
+        self._adding_this_computer = False
+        #: The number this computer last showed while it waited to be approved. Kept after the
+        #: wait: a sentence with it may still stand on the screen.
+        self._waiting_number = ""
         self._approve_worker: Optional[Worker[None]] = None
         # This computer's name once a device is shown or added (hidden in demo mode).
         self._device_name: Optional[str] = None
@@ -1437,8 +1693,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._link_timer: Optional[Timer] = None
         self._link_checking = False
         self._link_fingerprint = ""
-        # Your identity fingerprint in the forms the status line shows it.
-        self._status_fingerprints: set[str] = set()
+        #: (fingerprint, numbers) as `_read_own_numbers` last read them.
+        self._own_numbers: Optional[tuple[str, Optional[Numbers]]] = None
         self._facts_name_your_number = False
         # Where the vault can't work the screen only says so: no dead controls.
         self._unsupported = platform_support.vault_unsupported()
@@ -1466,7 +1722,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                             yield ActionButton(tr("Stop waiting"), "w", id="vault_cancel_wait", role="error", disabled=True)
                     with ActionRow(id="vault_views", prefer_one_line=True):
                         for button_id, text, key, short in _VIEW_TABS:
-                            yield ActionButton(text, key, short=short, id=button_id, classes="vault_view")
+                            classes = "vault_view vault-newer" if button_id in _NEWER_OFFERS else "vault_view"
+                            yield ActionButton(text, key, short=short, id=button_id, classes=classes)
                     with Horizontal(id="vault_workspace"):
                         with Vertical(id="vault_records_panel"):
                             with Horizontal(id="vault_records_header"):
@@ -1508,12 +1765,19 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                                     with ActionRow(classes="vault_group_buttons"):
                                         yield ActionButton(tr("Auto-bind keys"), "u", id="vault_auto_bind")
                                         yield ActionButton(tr("Bind to server"), "b", id="vault_bind_key")
+                                with Vertical(id="vault_recovery_group", classes="vault_action_group vault-newer"):
+                                    yield Static(tr("Recovery keys of this vault"), classes="vault_group_heading")
+                                    with ActionRow(classes="vault_group_buttons"):
+                                        yield ActionButton(tr("New recovery key"), "h", id="vault_new_recovery_key", classes="vault-newer")
+                                        yield ActionButton(tr("Remove key"), "z", id="vault_remove_recovery_key", role="error", classes="vault-newer")
                                 with Vertical(id="vault_identity_group", classes="vault_action_group"):
                                     yield Static(tr("Identity and access"), classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
                                         yield ActionButton(tr("Approve device"), "y", short=tr("Approve"), id="vault_approve")
                                     with ActionRow(classes="vault_group_buttons"):
                                         yield ActionButton(tr("Process grants"), "g", id="vault_grants")
+                                    with ActionRow(classes="vault_group_buttons vault-newer"):
+                                        yield ActionButton(tr("Recover this vault"), "V", id="vault_recover_vault", classes="vault-newer")
                                 with Vertical(id="vault_maintenance_group", classes="vault_action_group"):
                                     yield Static(tr("Exposures"), classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
@@ -1524,6 +1788,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                                     yield Static(tr("Irreversible"), classes="vault_group_heading")
                                     with ActionRow(classes="vault_group_buttons"):
                                         yield ActionButton(tr("Start over"), "N", id="vault_start_over", role="error")
+                                        yield ActionButton(tr("Stronger encryption"), "U", id="vault_upgrade", role="error", classes="vault-newer")
                                         yield ActionButton(tr("Rotate vault key"), "R", short=tr("Rotate vault"), id="vault_rotate", role="error")
                                         yield ActionButton(tr("Reset identity"), "X", id="vault_reset", role="error")
                                     with ActionRow(classes="vault_group_buttons"):
@@ -1549,6 +1814,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._restore_vault = getattr(self.app, _LAST_VAULT_ATTR, None)
         table = self.query_one("#vault_table", DataTable)
         table.add_columns(tr("Name"), tr("Kind"), tr("Items"), tr("Open exposures"), tr("Vault ID"))
+        self._mount_newer_controls()
         self._sync_compact_buttons()
         self._sync_inspector()
         self._set_identity_state("loading")
@@ -1565,6 +1831,60 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             exclusive=True,
             exit_on_error=False,
         )
+
+    def _newer_on(self) -> bool:
+        """Whether this screen takes part in the newer vault format."""
+        switch = self._format_switch() or format2_switch.release_switch()
+        return switch.ready
+
+    def _words(self, newer: str, older: str) -> str:
+        """*newer* where the newer vault format is on, else the words of the older one."""
+        return newer if self._newer_on() else older
+
+    def _recovery_heading(self) -> dict[str, str]:
+        """What the key dialog is told for the identity recovery key; nothing keeps its own words."""
+        if not self._newer_on():
+            return {}
+        return {"heading": tr("[bold]Write down this identity recovery key. It is shown only once.[/bold]")}
+
+    def _mount_newer_controls(self) -> None:
+        newer = self._newer_on()
+        self.set_class(newer, "-newer")
+        if newer:
+            self._describe_key("R", tr("Change vault key"))
+            self._describe_key("K", tr("Replace identity recovery key"))
+            self.query_one("#vault_rotate", ActionButton).set_text(tr("Change vault key"), short=tr("Change key"))
+            self.query_one("#vault_recovery_rotate", ActionButton).set_text(
+                tr("Replace identity recovery key"), short=tr("Identity key"))
+        self._show_newer_buttons()
+
+    def _describe_key(self, key: str, description: str) -> None:
+        """What this screen's key help says for *key*; the class's bindings stay as they are.
+
+        The key's answer for a role that may not use it stays without a description.
+        """
+        bindings = self._bindings.key_to_bindings
+        bindings[key] = [
+            replace(binding, description=description) if binding.description else binding for binding in bindings[key]
+        ]
+
+    def _show_newer_buttons(self) -> None:
+        """Show the newer format's controls that work and are offered now; the others take no room."""
+        offered: set[str] = set()
+        if self._newer_on() and self._identity_state == "ready":
+            working = {i for part in type(self).__mro__ for i in part.__dict__.get("SHOWN", ())}
+            selected = self._selected_vault()
+            offered = {i for i in working if getattr(self, _NEWER_OFFERS[i])(selected)}
+        changed: set[ActionRow] = set()
+        for node in self.query(".vault-newer"):
+            buttons = [node] if isinstance(node, Button) else node.query(Button)
+            visible = any(button.id in offered for button in buttons)
+            if node.display != visible and isinstance(node.parent, ActionRow):
+                changed.add(node.parent)
+            # Set on the widget: a stylesheet rule that shows enabled actions must not win.
+            node.display = visible
+        for row in changed:
+            row.request_fit()
 
     def on_resize(self) -> None:
         """Update the short-terminal action area."""
@@ -1594,6 +1914,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _sync_chat_layout(self) -> None:
         was_narrow = self.has_class("-content-narrow")
         super()._sync_chat_layout()
+        if not self._unsupported:
+            self.call_after_refresh(self._fit_vault_title)
         if self.has_class("-content-narrow") != was_narrow:
             self.call_after_refresh(self._reveal_focused_action)
 
@@ -1616,24 +1938,66 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _service(self) -> Any:
         return getattr(self.app, "vault_command_service", None)
 
+    def vault_names(self) -> list[str]:
+        """The names in view that somebody chose: a command inside one is part of the name."""
+        return names_of(self._vaults, self._items, self._roster, self._devices, self._exposures,
+                        getattr(self, "_recovery_keys", ()))
+
+    def app_sentence(self, sentence: str) -> str:
+        """A service sentence as this screen says it: the button instead of the command."""
+        return said_words(self.app, sentence)
+
+    def failure_reason(self, exc: BaseException) -> str:
+        """Why something failed, in the app's words; the only way a reason gets onto this screen."""
+        return failure_words(self.app, exc)
+
     def scrub_for_display(self, value: object) -> str:
         """Redact rendered server/user metadata while preserving local state."""
-        return _hide_device_name(self.app, scrub_for_demo(self.app, value), self._device_name)
+        number = getattr(self, "_waiting_number", "")
+        if number and getattr(self.app, "demo_mode", False):
+            # Six digits look like any figure: only the very number of this wait is taken out.
+            value = str(value).replace(number, tr("(hidden)"))
+        return scrub_for_demo(self.app, value)
 
     def _private_fact(self, label: str, value: object) -> Content:
-        """A fact that identifies you or a computer: not shown in demo mode."""
+        """A safety number: not shown in demo mode."""
         if value and getattr(self.app, "demo_mode", False):
             value = tr("(hidden)")
         return self._fact(label, value)
 
     def _own_safety_facts(self) -> list[Content]:
         """"Your safety number", made from the keys on this computer; nothing without them."""
+        fingerprint = self._own_identity_fingerprint()
+        number, older, state = of_hex(fingerprint), "", None
+        if fingerprint and self._own_numbers is not None:
+            read_for, numbers = self._own_numbers
+            if read_for != fingerprint or numbers is None:
+                return []  # nothing rather than a number that may be the wrong one
+            number, older, state = numbers.number, numbers.older, numbers.state
+        facts = [self._private_fact(label, value) for label, value in (
+            (tr("Your safety number"), number), (tr("Older Servonaut apps show"), older)) if value]
+        if state is State.OWN_UNCHECKED:
+            facts.append(literal(tr(
+                "This computer can't show your current safety number. Read it on another computer of yours.")))
+        self._facts_name_your_number = bool(facts)
+        return facts
+
+    def _own_identity_fingerprint(self) -> str:
         identity = getattr(getattr(self._service(), "store", None), "identity", None)
-        number = safety_number(getattr(identity, "fingerprint", None))
-        if not number:
-            return []
-        self._facts_name_your_number = True
-        return [self._private_fact(tr("Your safety number"), number)]
+        return str(getattr(identity, "fingerprint", None) or "")
+
+    async def _read_own_numbers(self, service: Any, status: Any) -> Optional[tuple[str, Optional[Numbers]]]:
+        """Our numbers as `vault status` has them; ``None`` where the identity alone gives the number."""
+        fingerprint = self._own_identity_fingerprint()
+        if not fingerprint or getattr(service, "own_numbers", None) is None:
+            return None
+        try:
+            remote = status.get("remote") if isinstance(status, Mapping) else None
+            numbers = await _invoke(service, "own_numbers", remote=remote)
+        except Exception as exc:
+            logger.debug("Could not work out your safety number: %s", type(exc).__name__)
+            return fingerprint, None
+        return None if numbers is None else (fingerprint, numbers)
 
     def _own_device_id(self) -> str:
         identity = getattr(getattr(self._service(), "store", None), "identity", None)
@@ -1641,6 +2005,16 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _report_vault_failure(self, lead: Callable[[str], str], exc: BaseException) -> None:
         """Tell the user why a vault read failed; a vault waiting for an identity approval says what to do."""
+        if self._newer_on() and self._say_newer_refusal(exc):
+            return
+        if isinstance(exc, VaultIdentityApprovalNeeded) and self._newer_on():
+            self._waits_for_approval(str(exc.vault_id))
+        if isinstance(exc, VaultRecoveryUnfinished):  # before its parent: it has its own step
+            message = unfinished_sentence(
+                terminal_safe(exc.vault_id), waiting=bool(exc.identities), newer=self._newer_on())
+            self._status(message)
+            self.app.notify(message, severity="warning", markup=False)
+            return
         if isinstance(exc, VaultIdentityApprovalNeeded):
             message = (
                 tr("This vault cannot be opened on this computer until a vault identity is approved. "
@@ -1649,14 +2023,36 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._status(message)
             self.app.notify(message, severity="warning", markup=False)
             return
-        self.app.notify(lead(vault_failure_reason(exc)), severity="error", markup=False)
+        self.app.notify(lead(self.failure_reason(exc)), severity="error", markup=False)
+
+    def _learn_records(self) -> None:
+        """Tell demo mode the names and IDs this screen has read."""
+        learn_vaults(self.app, self._vaults)
+        learn_devices(self.app, self._devices)
+        learn(self.app, "device", self._device_name)
+        learn_ids(self.app, *(row.get("item_id") for row in self._items))
+        learn(self.app, "key", *self._key_names.values())
+        learn_people(self.app, self._roster)
+        for row in self._recovery_keys:
+            escrow_id = str(row.get("escrow_id") or "")
+            learn(self.app, "key", row.get("label"))
+            learn_ids(self.app, escrow_id, short_id(escrow_id))
+        for row in self._exposures:
+            learn_ids(self.app, row.get("item_id"), row.get("exposure_id"))
+            subject = row.get("subject")  # a name the service gives, or a fingerprint
+            if isinstance(subject, str) and not subject.startswith("SHA256:"):
+                learn(self.app, "key", subject)
+        learn(self.app, "server", *(
+            host.get("server") for host in self._rotation_hosts))
 
     def _status(self, message: str) -> None:
+        self._learn_records()
         self._status_raw = message
-        shown = self.scrub_for_display(message)
-        if getattr(self.app, "demo_mode", False):
-            for fingerprint in self._status_fingerprints:
-                shown = shown.replace(fingerprint, tr("(hidden)"))
+        own_hidden = getattr(self, "_own_name_hidden", None)
+        shown = self.scrub_for_display(own_hidden(message) if own_hidden else message)
+        if self._newer_on():
+            # One kind of quotes, also in the sentences the services wrote.
+            shown = _STRAIGHT_QUOTES.sub("“\\1”", shown)
         self.query_one("#vault_status", Static).update(markup_literal(shown))
 
     def refresh_after_demo_toggle(self) -> None:
@@ -1683,6 +2079,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         state that can change while work runs, so it keeps its own.)
         """
         work = _RunningWork(self, message, holds_screen=holds_screen)
+        if (holds_screen and not self._busy_work and self._newer_on()
+                and self._standing_status not in (None, self._status_raw)):
+            self._status(self._standing_status)  # what the action before said is over
         if not self._busy_work:
             # Disabled buttons lose focus; give it back once the work is done.
             self._focus_before_busy = self.focused
@@ -1699,16 +2098,29 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._show_busy()
             if not self._busy_work:
                 self._restore_focus()
+                if holds_screen and self._newer_on():
+                    self.call_after_refresh(self._details_to_top)
+
+    def _details_to_top(self) -> None:
+        """Show the details from their top again, after another record or a finished action."""
+        with contextlib.suppress(NoMatches):  # the screen is closing
+            # The next step's button, just given the focus, is at the top and keeps it.
+            if (self.focused is not None and self.focused is not self._focused_next
+                    and self.query_one("#vault_actions") in self.focused.ancestors):
+                self.query_one("#vault_table", DataTable).focus()
+            self.query_one("#vault_action_scroll").scroll_home(animate=False)
 
     def _restore_focus(self) -> None:
         widget, self._focus_before_busy = self._focus_before_busy, None
         button_id, self._next_action = self._next_action, None
+        self._focused_next = None
         # The table takes focus when the screen opens; focus moved elsewhere (the sidebar) stays.
         if button_id and self.app.screen is self and (self.focused is None or isinstance(self.focused, DataTable)):
             with contextlib.suppress(NoMatches):
                 button = self.query_one(f"#{button_id}", Button)
                 if button.focusable:
                     button.focus(scroll_visible=False)
+                    self._focused_next = button
                     self.call_after_refresh(self._reveal_focused_action)
                     return
         if self.focused is None and widget is not None and widget.is_attached and widget.focusable:
@@ -1722,7 +2134,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         except NoMatches:
             return  # the screen is closing
         if self._busy_work:
-            indicator.start(self.scrub_for_display(self._busy_work[-1].message))
+            indicator.start(self.scrub_for_display(self._own_name_hidden(self._busy_work[-1].message)))
+        elif self._own_reset_waits:  # shown, and holds nothing
+            indicator.start(tr("Cannot check the reset right now. Servonaut keeps trying.")
+                            if reset_wait.troubled(self.app)
+                            else tr("Waiting for you to confirm the reset from the e-mail…"))
         else:
             indicator.stop()
         stop.set_class(self._stop_waiting is not None, "-shown")
@@ -1770,14 +2186,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _key_display_name(self, item_id: str) -> str:
         name = self._key_names.get(item_id)
-        return tr("(name unknown)") if name is None else self._display_record_name(name)
+        return tr("(name unknown)") if name is None else self._display_record_name(name, "key")
 
-    def _display_record_name(self, name: object) -> str:
-        label = terminal_safe(name)
-        redactor = getattr(self.app, "redaction_service", None)
-        if getattr(self.app, "demo_mode", False) and redactor is not None:
-            label = redactor.redact_name(label)
-        return self.scrub_for_display(label)
+    def _display_record_name(self, name: object, kind: str = "server") -> str:
+        return strip_terminal_controls(stand_in(self.app, kind, name))
 
     def _render_items(self) -> None:
         self._records_heading("items", len(self._items), scoped=True)
@@ -1812,7 +2224,24 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         table = self.query_one("#vault_table", DataTable)
         table.clear(columns=True); table.add_columns(tr("Name"), tr("Platform"), tr("Status"), tr("Device ID"))
         for row in self._devices:
-            table.add_row(cell(self.scrub_text(row.get("name") or "")), cell(self.scrub_text(row.get("platform") or "")), cell(self.scrub_text(device_status_label(row.get("status")))), cell(self.scrub_text(row.get("device_id") or "")))
+            table.add_row(cell(self.scrub_text(self._device_row_name(row) or "")), cell(self.scrub_text(row.get("platform") or "")), cell(self.scrub_text(device_status_label(row.get("status")))), cell(self.scrub_text(row.get("device_id") or "")))
+
+    def _device_row_name(self, row: Mapping[str, Any]) -> object:
+        """A listed device's name, marked where it is this computer.
+
+        Demo mode calls this computer "this computer": only its own row and details.
+        """
+        name = row.get("name")
+        own_id = self._own_device_id()
+        own = row.get("device_id") and row.get("device_id") == own_id
+        if not own_id and getattr(self.app, "demo_mode", False):
+            own = bool(self._device_name) and name == self._device_name  # no id to tell it apart by
+        if not own:
+            return name
+        if getattr(self.app, "demo_mode", False):
+            return tr("this computer")
+        name = name or tr("Unnamed")
+        return tr("{name} (this computer)", name=name)
 
     def _render_roster(self) -> None:
         self._records_heading("roster", len(self._roster), scoped=True)
@@ -1824,18 +2253,21 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _records_heading(self, view: str, count: int, *, scoped: bool = False) -> None:
         """Frame the current native table without changing its rows or selection."""
+        self._learn_records()
         context = trn("{count} record", "{count} records", count=count)
         vault = None
         if scoped:
             vault = next((row for row in self._vaults if row.get("vault_id") == self._selected_vault_id), None)
             if vault is not None:
-                context += f" · {self._display_record_name(vault.get('name') or tr('Unnamed vault'))}"
+                context += f" · {self._display_record_name(vault.get('name') or tr('Unnamed vault'), 'vault')}"
         heading = {
             "vaults": tr("Vaults"), "items": tr("Items"), "exposures": tr("Exposures"),
             "rotation": tr("Key rotation"), "devices": tr("Devices"), "roster": tr("Members"),
+            "recovery_keys": tr("Recovery keys"),
         }[view]
         self.query_one("#vault_records_heading", Static).update(heading)
         self.query_one("#vault_records_context", Static).update(context)
+        self.query_one("#vault_records_hint", Static).update(self._records_hint(view))
         empty = self.query_one("#vault_records_empty", Static)
         empty.update({
             "vaults": tr("No vaults available. Use Create vault to review the vaults your account can create."),
@@ -1848,6 +2280,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 if vault is not None and vault.get("kind") == "personal"
                 else tr("No members returned for this vault.")
             ),
+            "recovery_keys": tr("This vault has no recovery key."),
         }.get(view, tr("No records to display.")))
         empty.set_class(count == 0, "-shown")
         self.query_one("#vault_records_panel").set_class(count == 0, "-empty")
@@ -1858,6 +2291,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._view_counts[count_key] = count
         self._remember_view()
         self._sync_inspector()
+        if self._newer_on():  # the recovery key view puts its own group first
+            self._order_groups(self._identity_action)
         # What is offered differs from view to view, also when a view has no row to highlight.
         self._apply_action_state()
         self._apply_roles()
@@ -1881,8 +2316,15 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             next_step = self.query_one("#vault_next_step", Static)
         except NoMatches:
             return  # the screen is closing
+        by_email = self._email_step()
+        if by_email:
+            action = None
+            if self._identity_state != "ready":  # nothing is to be added here: the e-mail comes first
+                self.query_one("#vault_identity_state", Static).update(tr("Reset waiting"))
         self._identity_action = action
-        next_step.set_class(action is not None, "-shown")
+        next_step.set_class(action is not None or by_email is not None, "-shown")
+        if by_email:
+            next_step.update(by_email)
         for button in self.query("#vault_actions Button"):
             is_next = button.id == action
             button.set_class(is_next, "-next-action")
@@ -1895,11 +2337,24 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._order_groups(action)
         self._apply_roles()
 
+    def _name_step_again(self) -> None:
+        try:
+            label = str(self.query_one("#vault_identity_state", Static).render())
+        except NoMatches:
+            return  # the screen is closing
+        self._identity_summary(label, self._identity_action)
+        self._apply_action_state()
+
     def _order_groups(self, next_action: Optional[str]) -> None:
         """Put the group that holds the suggested next step first, so it is in view on arrival."""
+        led = None if next_action else self._vault_next_action()
+        self._lead_row(led)
+        next_action = next_action or led
         actions = self.query_one("#vault_actions")
         groups = [self.query_one(f"#{group_id}") for group_id in _GROUP_ORDER]
         lead = next((g for g in groups if next_action and g.query(f"#{next_action}")), None)
+        if lead is None and self._table_mode == "recovery_keys":
+            lead = next(g for g in groups if g.id == "vault_recovery_group")
         if lead is not None:
             groups.remove(lead)
             groups.insert(0, lead)
@@ -1955,9 +2410,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             vault = self._selected_vault()
             if vault is not None:
                 self._selected_vault_id = str(vault.get("vault_id") or "") or None
-                if (needs_app_update(vault) != self._selected_needs_update
+                if (needs_app_update(vault, self._format_switch()) != self._selected_needs_update
                         or self._forbidden_actions(vault) != (self._not_allowed, self._role_hidden)):
                     self._apply_action_state()  # its actions go off, or come back, with the row
+        elif self._table_mode == "devices":
+            self._apply_action_state()
         self._selection_changed()
 
     def _remember_view(self) -> None:
@@ -1983,6 +2440,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             "vault_devices": self.action_devices,
             "vault_roster": self.action_roster,
             "vault_exposures": self.action_exposures,
+            "vault_recovery_keys": self.action_recovery_keys,
         }.get(view)
         if handler is not None:
             handler()
@@ -1994,6 +2452,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._render_vaults()
         # What is offered depends on the vault under the cursor.
         self._apply_action_state()
+        if self._vaults_stale:
+            self.run_worker(self._load(), group="vault", exclusive=True)
 
     def _sync_inspector(self) -> None:
         """Follow the open view: the switch, the facts and the suggested next step."""
@@ -2018,7 +2478,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._facts_name_your_number = False
         heading, facts = self._inspector_facts()
         # A narrow screen keeps the facts to one row; your safety number needs more.
-        self.query_one("#vault_inspector").set_class(self._facts_name_your_number, "-own-number")
+        inspector = self.query_one("#vault_inspector")
+        inspector.set_class(self._facts_name_your_number, "-own-number")
+        two = self._own_numbers is not None and bool(getattr(self._own_numbers[1], "older", ""))
+        inspector.set_class(two and self._facts_name_your_number, "-two-numbers")
         if heading != self._facts_heading:
             self._facts_heading = heading
             self.query_one("#vault_inspector_heading", Static).update(heading)
@@ -2039,6 +2502,13 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _repaint_facts(self) -> None:
         self._facts_timer = None
         with contextlib.suppress(NoMatches):  # the screen is closing
+            if self._newer_on():
+                table = self.query_one("#vault_table", DataTable)
+                record = (self._table_mode, self._selected_vault_id, table.cursor_row)
+                before, self._details_record = self._details_record, record
+                # Chosen in the list: a view that just opened keeps its next step in view.
+                if before is not None and before != record and before[0] == record[0] and self.focused is table:
+                    self.query_one("#vault_action_scroll").scroll_home(animate=False)
             self._sync_facts()
             # Whether the key can be changed differs from vault to vault.
             self._apply_action_state()
@@ -2046,6 +2516,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _apply_roles(self) -> None:
         """Make the suggested next step primary; destructive actions keep their own role."""
         primary = self._primary = self._primary_action()
+        if self._identity_action is None and self._vault_next_action() != self._led_action:
+            self._order_groups(None)
         for button in self.query("#vault_actions ActionButton"):
             if button.id in _FIXED_ROLES:
                 continue
@@ -2054,10 +2526,19 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _show_device_step(self, primary: Optional[str]) -> None:
         """Name the pending device's Approve as the next step when no identity step is due."""
+        by_email = self._email_step()
+        if by_email:  # only the e-mail can take this further
+            waiting = self.query_one("#vault_next_step", Static)
+            waiting.set_class(True, "-shown")
+            waiting.update(by_email)
+            return
         if self._identity_action is not None:
             return
         next_step = self.query_one("#vault_next_step", Static)
-        text = {"vault_approve": tr("Next: Approve device"), "vault_start_over": tr("Next: Start over (N)")}.get(primary or "")
+        newer = self._newer_next_step(primary) if self._newer_on() else None
+        text = newer or {
+            "vault_approve": tr("Next: Approve device"), "vault_start_over": tr("Next: Start over (N)"),
+        }.get(primary or "")
         next_step.set_class(text is not None, "-shown")
         if text is not None:
             next_step.update(text)
@@ -2069,9 +2550,13 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         device = self._selected_row(self._devices) if self._table_mode == "devices" else None
         if device is not None and device.get("status") == "pending":
             return "vault_approve"
+        waiting = self._vault_next_action()
+        if waiting is not None:
+            return waiting
         vault = self._replaceable_vault()
         # Never the suggested step while the vault still has something that may open it.
-        if vault is not None and vault.get("my_grant") is None and offer(vault, self._identity_status).kind == "start_over":
+        if vault is not None and vault.get("my_grant") is None \
+                and offer(vault, self._identity_status, self._format_switch()).kind == "start_over":
             return "vault_start_over"
         return None
 
@@ -2089,6 +2574,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             "roster": (tr("Selected member"), self._roster, self._member_facts),
             "exposures": (tr("Selected exposure"), self._exposures, self._exposure_facts),
             "rotation": (tr("Selected server"), self._rotation_hosts, self._rotation_facts),
+            "recovery_keys": (tr("Selected recovery key"), self._recovery_keys, self._recovery_key_facts),
         }[mode]
         row = self._selected_row(rows)
         if row is None:
@@ -2113,18 +2599,27 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _vault_facts(self, row: Mapping[str, Any]) -> list[Content]:
         counts = row.get("counts") if isinstance(row.get("counts"), Mapping) else {}
         return [
-            self._title_fact(row.get("name") or tr("Unnamed vault")),
+            self._vault_title(self.scrub_text(row.get("name") or tr("Unnamed vault")), self._state_of(row))
+            if self._one_line_vault() else self._title_fact(row.get("name") or tr("Unnamed vault")),
             *self._waiting_facts(row),
             self._fact(tr("Kind"), _KIND_WORD.get(row.get("kind"), row.get("kind"))),
-            self._fact(tr("State"), state_word(vault_state(row))),
+            *([] if self._one_line_vault() else [
+                self._fact(tr("State"), self._state_of(row)), *self._access_wait_facts(row)]),
             self._fact(tr("Items"), counts.get("items", 0)),
             self._fact(tr("Open exposures"), counts.get("open_exposures", 0)),
             self._fact(tr("Vault ID"), row.get("vault_id")),
             # A vault of a newer format says nothing about roles: its reason is under the facts.
-            *([] if may_change_vault_key(row) or needs_app_update(row)
+            *([] if may_change_vault_key(row) or needs_app_update(row, self._format_switch())
               else [literal(self._no_key_change_sentence(row))]),
             *self._blocked_facts(row),
+            *(self._newer_vault_facts(row) if self._newer_on() else []),
         ]
+
+    def _access_wait_facts(self, row: Mapping[str, Any]) -> list[Content]:
+        count = self._people_waiting(row)
+        if not count:
+            return []
+        return [self._fact(tr("Waiting for access"), trn("{count} person", "{count} people", count=count))]
 
     def _waiting_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """What a member waiting for a team vault is asked for by the person who lets them in."""
@@ -2132,7 +2627,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if not number:
             return []
         # TRANSLATORS: said to a member; "it" is their safety number, "them" that person.
-        return [*number, literal(tr("The person who lets you in asks you to read it to them."))]
+        said = [tr("The person who lets you in asks you to read it to them.")]
+        if self._own_numbers is not None and getattr(self._own_numbers[1], "older", ""):
+            # TRANSLATORS: said to a member about their two safety numbers; "they" lets them in.
+            said.append(tr("If they can't find it, their Servonaut is older: read them the second number."))
+        return [*number, *(literal(line) for line in said)]
 
     def _blocked_facts(self, row: Mapping[str, Any]) -> list[Content]:
         """Why this vault cannot be opened, under its facts."""
@@ -2147,20 +2646,28 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         name = vault.get("name") or tr("Unnamed vault")
         if not isinstance(ids, list) or vault.get("vault_id") not in ids:
             return self._required_key_change_line(vault, name)
-        return tr("{vault}: access came from a member whose vault identity was reported. Change the vault key "
-                  "now (Rotate vault key). Until then nothing is written to it and nobody is given access.",
-                  vault=self.scrub_text(name))
+        return self._words(
+            tr("{vault}: access came from a member whose vault identity was reported. Change the vault key "
+               "now (Change vault key). Until then nothing is written to it and nobody is given access.",
+               vault=self.scrub_text(name)),
+            tr("{vault}: access came from a member whose vault identity was reported. Change the vault key "
+               "now (Rotate vault key). Until then nothing is written to it and nobody is given access.",
+               vault=self.scrub_text(name)),
+        )
 
     def _required_key_change_line(self, vault: Mapping[str, Any], name: object) -> Optional[str]:
         """Said while the service says the vault key has to be changed."""
-        # Nobody can change the key of a personal vault that nobody can open.
-        if not key_change_required(vault) or is_closed_personal(vault):
+        # Who can't open the vault can't change its key: how to get access is said instead.
+        if not key_change_required(vault) or key_change_out_of_reach(vault, self._format_switch()):
             return None
         if vault.get("my_role") in {"owner", "admin"}:
             if not may_change_vault_key(vault):
                 return tr("{vault}: the vault key must be changed. {why}",
                           vault=self.scrub_text(name), why=self._no_key_change_sentence(vault))
-            return tr("{vault}: the vault key must be changed (Rotate vault key).", vault=self.scrub_text(name))
+            return self._words(
+                tr("{vault}: the vault key must be changed (Change vault key).", vault=self.scrub_text(name)),
+                tr("{vault}: the vault key must be changed (Rotate vault key).", vault=self.scrub_text(name)),
+            )
         return tr("{vault}: the vault key must be changed. Ask an owner or admin to do it.",
                   vault=self.scrub_text(name))
 
@@ -2179,8 +2686,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         return tr("The vault key can't be changed from this computer now.")
 
     def _blocked_explanation(self, vault: Mapping[str, Any]) -> Optional[str]:
-        code = onboarding.vault_problem(vault, self._identity_status)
-        return None if code is None else blocked_sentence(code, vault, self.scrub_text)
+        code = onboarding.vault_problem(vault, self._identity_status, self._format_switch())
+        return None if code is None else blocked_sentence(code, vault, self.scrub_text, newer=self._newer_on())
 
     def _item_facts(self, row: Mapping[str, Any]) -> list[Content]:
         if row.get("type") in APP_KEY_LABELS:
@@ -2199,11 +2706,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _device_facts(self, row: Mapping[str, Any]) -> list[Content]:
         return [
-            self._title_fact(row.get("name"), row.get("status"), device_status_label(row.get("status"))),
+            self._title_fact(self._device_row_name(row), row.get("status"), device_status_label(row.get("status"))),
             *(self._own_safety_facts()
               if row.get("device_id") and row.get("device_id") == self._own_device_id() else []),
             self._fact(tr("Platform"), row.get("platform")),
-            self._private_fact(tr("Device ID"), row.get("device_id")),
+            self._fact(tr("Device ID"), row.get("device_id")),
         ]
 
     def _member_facts(self, row: Mapping[str, Any]) -> list[Content]:
@@ -2211,7 +2718,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         return [
             self._title_fact(row.get("display_name") or row.get("user_id"), row.get("status"), roster_status_label(row)),
             self._fact(tr("Role"), role_label(row.get("role"))),
-            self._private_fact(tr("Fingerprint"), identity.get("fingerprint")),
+            self._fact(tr("Fingerprint"), identity.get("fingerprint")),
+            *(self._newer_member_facts(row) if self._newer_on() else []),
         ]
 
     def _exposure_facts(self, row: Mapping[str, Any]) -> list[Content]:
@@ -2250,11 +2758,16 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._identity_summary(label, action)
         self._apply_action_state()
 
+    def _format_switch(self) -> Any:
+        return client_switch(getattr(self._service(), "vaults", None))
+
     def _can_start_over(self, vault: Optional[Mapping[str, Any]]) -> bool:
         """Only for a personal vault that cannot be opened and may be replaced."""
         return (
-            vault is not None and vault.get("kind") == "personal" and onboarding.is_closed(vault)
-            and offer(vault, self._identity_status).kind != "not_offered"
+            vault is not None and vault.get("kind") == "personal" and onboarding.is_closed(vault, self._format_switch())
+            # A newer vault is started over here only while the newer format is on.
+            and (self._newer_on() or not shows_newer_format(vault))
+            and offer(vault, self._identity_status, self._format_switch()).kind != "not_offered"
         )
 
     def _replaceable_vault(self) -> Optional[Mapping[str, Any]]:
@@ -2289,7 +2802,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         vault = next((row for row in self._vaults if vault_id and row.get("vault_id") == vault_id), None)
         if (
             self._identity_state != "ready" or vault is None or vault.get("kind") != "personal"
-            or onboarding.is_closed(vault)
+            or onboarding.is_closed(vault, self._format_switch())
         ):
             self._status(tr("Your new personal vault can't be used here yet, so nothing was imported. "
                             "Choose Refresh, then select it and choose Import SSH."))
@@ -2340,24 +2853,34 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.query_one(f"#{button_id}", Button).disabled = not (idle and state == "ready")
             selected = self._selected_vault()
             self._apply_forbidden(*self._forbidden_actions(selected), focused)
-            self._selected_needs_update = selected is not None and needs_app_update(selected)
+            self._selected_needs_update = selected is not None and needs_app_update(selected, self._format_switch())
             if self._selected_needs_update:
                 for button_id in _ACTIONS_NEEDING_THE_VAULT_KEY:
                     self.query_one(f"#{button_id}", Button).disabled = True
             self.query_one("#vault_setup", Button).disabled = not (idle and state == "first_user")
             needs_device = idle and state in _NEEDS_THIS_DEVICE
             self.query_one("#vault_recover", Button).disabled = not needs_device
-            self.query_one("#vault_add_device", Button).disabled = not needs_device
+            add = self.query_one("#vault_add_device", Button)
+            add.set_class(self._nobody_approves, "-nobody-approves")
+            add.disabled = not needs_device or self._nobody_approves
             lost = self.query_one("#vault_lost_devices", Button)
-            lost.display = state in _NEEDS_THIS_DEVICE
-            lost.disabled = not needs_device
+            # Classes, not ``display``: a value set here would win over the rules of a pending identity.
+            lost.set_class(state not in _NEEDS_THIS_DEVICE, "-no-lost-device")
+            lost.set_class(self._own_reset_waits, "-reset-waits")
+            lost.disabled = not needs_device or self._own_reset_waits  # enabled, its state rule would draw it
             start_over = self.query_one("#vault_start_over", Button)
             start_over.display = self._replaceable_vault() is not None
             start_over.disabled = not (idle and state == "ready" and start_over.display)
+            # The e-mail finishes a reset: there is nothing to approve on its device.
+            self.query_one("#vault_approve", Button).set_class(self._reset_device_selected(), "-nothing-to-approve")
+            self.query_one("#vault_reset", Button).set_class(self._own_reset_waits, "-reset-waits")
             waiting = idle and state == "confirming"
             self.query_one("#vault_check_link", Button).disabled = not waiting
             self.query_one("#vault_confirm_identity", Button).disabled = not waiting
             self.query_one("#vault_refresh", Button).disabled = not idle
+            if self._newer_on():
+                self._apply_newer_state(idle, state, selected)
+            self._show_newer_buttons()
         except NoMatches:
             return  # the screen is closing
         self._sync_link_watch()
@@ -2381,25 +2904,33 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         button = str(parameters[0]) if action == "press_button" else f"vault_{action}"
         if self._selected_needs_update and button in _ACTIONS_NEEDING_THE_VAULT_KEY:
             return False
-        if button in self._not_allowed:
+        if button in _NEWER_OFFERS:
+            shown = self._find_button(button)
+            if shown is None or not shown.display:
+                return False
+        if button in self._not_allowed or (
+                button in ("vault_reset", "vault_lost_devices") and self._own_reset_waits) or (
+                button == "vault_add_device" and self._nobody_approves):
             return False
+        if action == "press_button" and button == "vault_approve" and self._reset_device_selected():
+            return True  # no button to press, and the key still answers
         return super().check_action(action, parameters)
 
-    @staticmethod
-    def _forbidden_actions(vault: Optional[Mapping[str, Any]]) -> tuple[frozenset[str], frozenset[str]]:
+    def _forbidden_actions(self, vault: Optional[Mapping[str, Any]]) -> tuple[frozenset[str], frozenset[str]]:
         """The buttons of the actions *vault* does not allow, and those the reader's role rules out.
 
         A vault that takes a newer Servonaut to open refuses for that reason only, and
         an update ends it: its buttons stay, greyed.
         """
-        if vault is None or needs_app_update(vault):
+        switch = self._format_switch()
+        if vault is None or needs_app_update(vault, switch):
             return frozenset(), frozenset()
         not_allowed = frozenset(
             button_id for button_id, permission in _NEEDED_PERMISSION.items()
             if not vault_allows(vault, permission)
         )
         return not_allowed, frozenset(
-            button_id for button_id in not_allowed if refused_by_role(vault, _NEEDED_PERMISSION[button_id])
+            button_id for button_id in not_allowed if refused_by_role(vault, _NEEDED_PERMISSION[button_id], switch)
         )
 
     def _apply_forbidden(
@@ -2441,8 +2972,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _sync_presentation_state(self) -> None:
         """Show the existing allowed controls without changing their guards."""
         self.set_class(self._identity_state != "ready", "-identity-pending")
-        self.set_class(self._identity_state == "update_required", "-update-required")
-        self.set_class(bool(self._busy_work), "-vault-busy")
+        self.set_class(self._identity_state == "update_required", "-update-required", update=False)  # no rule uses it
+        # Its only rule needs "-identity-pending" too. Without that, restyling the screen would only take time.
+        self.set_class(bool(self._busy_work), "-vault-busy", update=self._identity_state != "ready")
         self.set_class(
             self._identity_state in {"unverified", "custody_unavailable", "update_required"},
             "-identity-error",
@@ -2540,7 +3072,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if len(fingerprint) > 20:
             fingerprint = f"{fingerprint[:8]}…{fingerprint[-8:]}"
         if fingerprint:
-            self._status_fingerprints.add(fingerprint)
+            learn_ids(self.app, fingerprint)
         self._status("\n".join((
             tr("Check your e-mail."),
             sent,
@@ -2616,6 +3148,110 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         self._render_link_wait()
 
+    def _replaced_sentence(self, status: Any) -> str:
+        """What an old computer is told once the account has another identity."""
+        if not onboarding.identity_replaced(status, self._own_identity_fingerprint()):
+            return ""
+        return tr(
+            "Your account now has another vault identity than the one this computer holds. That is expected "
+            "after a reset; if you did not reset your vault identity yourself, contact support.")
+
+    def _reset_sentence(self, status: Any) -> str:
+        """What a computer that still works says while somebody's reset waits for its e-mail."""
+        remote = status.get("remote") if isinstance(status, Mapping) else None
+        reset = pending_reset(remote)
+        if reset is None:
+            return ""
+        return tr(
+            "A reset of your vault identity was requested on {when}. The link in the e-mail finishes it. "
+            "If you did not ask for this, cancel it with the link in the e-mail.",
+            when=when_label(reset.get("requested_at")))
+
+    def _say_not_on_this_computer(self, status: Any) -> None:
+        """A computer without the identity: how to get it here, and what a waiting reset changes."""
+        if self._own_reset_waits:  # said by the wait, once the load is done
+            return
+        remote = status.get("remote") if isinstance(status, Mapping) else None
+        reset = pending_reset(remote)
+        asked_here = getattr(self._service(), "reset_asked_here", None)
+        if reset is not None and callable(asked_here) and asked_here(remote) is True:
+            self._reset_waits_elsewhere = self._reset_asked_here = True
+            self._next_action = None
+            self._name_step_again()
+            when = when_label(reset.get("requested_at"))
+            self._status(self._words(
+                tr("A reset of your vault identity was requested from this computer on {when}. Confirm it with "
+                   "the link in the e-mail, then choose Recover here and enter the identity recovery key shown for "
+                   "that request.", when=when),
+                tr("A reset of your vault identity was requested from this computer on {when}. Confirm it with "
+                   "the link in the e-mail, then choose Recover here and enter the recovery key shown for that "
+                   "request.", when=when),
+            ))
+            return
+        if reset is not None:
+            self._reset_waits_elsewhere = True
+            self._next_action = None
+            self._name_step_again()
+            when = when_label(reset.get("requested_at"))
+            self._status(self._words(
+                tr("A reset of your vault identity was requested on {when}. Confirm it with the link in the "
+                   "e-mail, or cancel it there if you did not ask for it. Once it is finished, choose Recover here "
+                   "and enter your new identity recovery key.", when=when),
+                tr("A reset of your vault identity was requested on {when}. Confirm it with the link in the "
+                   "e-mail, or cancel it there if you did not ask for it. Once it is finished, choose Recover here "
+                   "and enter your new recovery key.", when=when),
+            ))
+            return
+        approvable = not onboarding.nobody_can_approve(status)
+        self._next_action = "vault_add_device" if approvable else "vault_recover"
+        if not approvable:
+            self._nobody_approves = True
+            self._identity_summary(tr("Recovery needed"), "vault_recover")
+            self._status(self._words(
+                tr("Your vault identity is not on this computer. Choose Recover and enter your identity "
+                   "recovery key."),
+                tr("Your vault identity is not on this computer. Choose Recover and enter your recovery key."),
+            ))
+            return
+        self._status(self._words(
+            tr("Your vault identity is not on this computer. Choose Recover and enter your identity "
+               "recovery key, or Add device to have a device where your vault is unlocked approve this one."),
+            tr("Your vault identity is not on this computer. Choose Recover and enter your recovery key, "
+               "or Add device to have a device where your vault is unlocked approve this one."),
+        ))
+
+    def _unfinished_removal_sentence(self, service: Any) -> str:
+        """A removal of the personal vault that the load could not finish; Refresh asks again."""
+        noted = getattr(service, "start_over_unsettled", None)
+        try:
+            if not callable(noted) or noted() is not True:
+                return ""
+        except Exception as exc:  # noqa: BLE001 - the screen works without the note
+            logger.debug("Could not read the note about a vault removal: %s", type(exc).__name__)
+            return ""
+        return tr(
+            "An earlier removal of your personal vault got no answer, so it may not be finished. "
+            "Refresh (r) to ask again.")
+
+    @staticmethod
+    def _reset_device_sentence() -> str:
+        return tr(
+            "This device belongs to the waiting reset of your vault identity, so there is nothing to approve: "
+            "the link in the e-mail finishes the reset, or cancels it.")
+
+    def action_press_button(self, button_id: str) -> None:
+        """The Approve key on the reset's own device says why there is no button."""
+        if button_id == "vault_approve" and self.app.screen is self and self._reset_device_selected():
+            self.action_approve()
+            return
+        super().action_press_button(button_id)
+
+    def _reset_device_selected(self) -> bool:
+        if self._table_mode != "devices":
+            return False
+        row = self._selected_row(self._devices)
+        return row is not None and row.get("status") == AWAITING_RESET
+
     async def _drain_pending_device_events(self) -> None:
         service = self._service()
         if service is None:
@@ -2631,15 +3267,24 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     async def _on_pending_device_event(self, device: Mapping[str, Any]) -> None:
         """Present only a REST-reread pending-device summary to the approver."""
         self._status(tr("A new device is waiting for approval."))
+        self._note_waiting_devices([device], keep=True)
+        self._apply_action_state()
         await show_pending_device(self.app, self._service(), device)
 
     async def _load(self) -> None:
+        service = self._service()
+        if service is not None and getattr(service, "identity_reset_waiting", False) is True:
+            self._start_reset_wait(service)
+        self._reset_waits_elsewhere = self._reset_asked_here = self._nobody_approves = False
         async with self._busy(tr("Checking your vault…")):
             await self._load_now()
         if self._restore_view is not None:
             self.call_after_refresh(self._reopen_view)
+        if self._own_reset_waits and self._identity_state not in {"loading", "unverified", "update_required"}:
+            self._show_reset_wait()
 
     async def _load_now(self) -> None:
+        self._standing_status = None  # until this read says what stands
         service = self._service()
         if service is None:
             self._identity_summary(tr("Vault unavailable"))
@@ -2656,31 +3301,35 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         except Exception as exc:
             self._set_identity_state("unverified")
-            self._status(tr("Could not check vault identity state ({reason}).", reason=vault_failure_reason(exc)))
+            self._status(tr("Could not check vault identity state ({reason}).", reason=self.failure_reason(exc)))
             return
         if isinstance(status, Mapping):
             self._identity_status = status
+            remote = status.get("remote")
+            devices = remote.get("devices") if isinstance(remote, Mapping) else None
+            self._note_waiting_devices(with_reset_device(devices, remote))
         if readiness not in {"unverified", "ready"}:
             self._resume_after_update_refusal()
         if readiness == "first_user":
             self._set_identity_state(readiness)
-            self._status(tr("No vault identity exists yet. Choose Setup to create one and record its recovery key."))
+            self._status(self._words(
+                tr("No vault identity exists yet. Choose Setup to create one and write down its identity recovery key."),
+                tr("No vault identity exists yet. Choose Setup to create one and record its recovery key."),
+            ))
             return
         if readiness == "remote_identity":
             self._set_identity_state(readiness)
-            self._next_action = "vault_add_device"
-            self._status(
-                tr("Your vault identity is not on this computer. Choose Recover and enter your recovery key, "
-                "or Add device to have a device where your vault is unlocked approve this one.")
-            )
+            self._say_not_on_this_computer(status)
             return
         if readiness == "custody_missing":
             self._set_identity_state(readiness)
             self._next_action = "vault_recover"
-            self._status(tr(
-                "{message} (Expected at {path}.)",
-                message=onboarding.RECOVER_DEVICE.message, path=_key_file_label(service),
-            ))
+            message = self._words(
+                tr("This computer used your vault before, but its vault key file is missing. Recover it with "
+                   "your identity recovery key: your vaults and items are safe on the server."),
+                onboarding.RECOVER_DEVICE.message,
+            )
+            self._status(tr("{message} (Expected at {path}.)", message=message, path=_key_file_label(service)))
             return
         if readiness == "custody_unavailable":
             self._set_identity_state(readiness)
@@ -2705,6 +3354,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self._resume_after_update_refusal()
             self._wait_for_link(status)
             return
+        self._own_numbers = await self._read_own_numbers(service, status)
         settled = await self._settle_start_over(service)
         try:
             vaults = await _invoke(service, "list_vaults")
@@ -2717,25 +3367,42 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             if isinstance(exc, APIError) and exc.code == "device_not_active":
                 # The keys here stay until new ones are stored: Recover and Add device replace them.
                 self._set_identity_state("device_removed")
+                if onboarding.nobody_can_approve(status):
+                    self._nobody_approves = True
+                    self._identity_summary(tr("Recovery needed"), "vault_recover")
+                    recover = tr("This computer is no longer one of your vault devices. Choose Recover and enter "
+                                 "your identity recovery key.")
+                    self._status(f"{self._replaced_sentence(status)} {recover}".lstrip())
+                    return
                 self._next_action = "vault_add_device"
-                self._status(tr(
-                    "This computer is no longer one of your vault devices. Choose Recover and enter your "
-                    "recovery key, or Add device to have a device where your vault is unlocked approve it again."
-                ))
+                removed = self._words(
+                    tr("This computer is no longer one of your vault devices. Choose Recover and enter your "
+                       "identity recovery key, or Add device to have a device where your vault is unlocked "
+                       "approve it again."),
+                    tr("This computer is no longer one of your vault devices. Choose Recover and enter your "
+                       "recovery key, or Add device to have a device where your vault is unlocked approve it "
+                       "again."),
+                )
+                self._status(f"{self._replaced_sentence(status)} {removed}".lstrip())
                 return
             self._set_identity_state("unverified")
-            self._status(tr("Could not load vault metadata ({reason}).", reason=vault_failure_reason(exc)))
+            self._status(tr("Could not load vault metadata ({reason}).", reason=self.failure_reason(exc)))
             return
         self._resume_after_update_refusal()
         self._set_identity_state("ready")
+        retire = getattr(service, "retire_unused_device", None)
+        if callable(retire):
+            await _invoke(service, "retire_unused_device")
         self._vaults = await self._with_holder_names(service, [dict(row) for row in vaults or []])
+        learn_vaults(self.app, self._vaults)
+        self._forget_changed_waits()
         for view in _SCOPED_VIEWS:
             self._view_counts.pop(view, None)
         fingerprint = getattr(status, "fingerprint", None)
         if fingerprint is None and isinstance(status, Mapping):
             fingerprint = status.get("fingerprint") or status.get("local_identity")
         if fingerprint:
-            self._status_fingerprints.add(str(fingerprint))
+            learn_ids(self.app, str(fingerprint))
         line = (
             tr("Identity fingerprint: {fingerprint}", fingerprint=fingerprint)
             if fingerprint else tr("Identity fingerprint: not enrolled")
@@ -2743,7 +3410,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if isinstance(status, Mapping):
             listed = self._vaults  # a reload may replace it while this one waits
             step = onboarding.next_step(
-                status, listed, can_create_personal=await self._can_create_personal(service)
+                status, listed, can_create_personal=await self._can_create_personal(service),
+                switch=self._format_switch(),
             )
             if step is onboarding.RESET_IDENTITY:
                 loss = await self._reset_impact(service)
@@ -2766,6 +3434,17 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 settled.insert(1, tr("You have no personal vault now. To make a new, empty one, choose "
                                      "Create vault (c)."))
             line = f"{self._tell_settled(settled)} · {line}"
+        noted = None
+        reset = self._reset_sentence(status)
+        if self._newer_on():
+            line = await self._newer_notice(service, status, line)
+            noted = self._newer_note.vault_id if self._newer_note is not None else None
+        for notice in (reset, self._unfinished_removal_sentence(service)):
+            if notice:
+                line = f"{notice} · {line}"
+        self._go_to_lead(noted)
+        self._vaults_stale = False
+        self._standing_status = line
         self._status(line)
         self._table_mode = "vaults"
         self._render_vaults()
@@ -2782,10 +3461,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _step_message(self, step: onboarding.NextStep, status: Mapping[str, Any]) -> str:
         """The step's own message; a vault that cannot be opened is explained in the screen's language."""
-        blocked = onboarding.blocking_vaults(self._vaults, status)
+        blocked = onboarding.blocking_vaults(self._vaults, status, self._format_switch())
         if not blocked or blocked[0][0] != step.code:
-            return step.message
-        return " ".join(blocked_sentence(code, vault, self.scrub_text) for code, vault in blocked)
+            return self.app_sentence(step.message)
+        newer = self._newer_on()
+        return " ".join(blocked_sentence(code, vault, self.scrub_text, newer=newer) for code, vault in blocked)
 
     def _show_update_required(self, error: ClientUpdateRequiredError) -> None:
         self._set_identity_state("update_required")
@@ -2808,12 +3488,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         explanation = self._blocked_explanation(vault)
         if explanation is not None:
             self._status(explanation)
-            if needs_app_update(vault):  # the facts may be out of sight, so the press is answered too
+            if needs_app_update(vault, self._format_switch()):  # the facts may be scrolled away: answer the press
                 self.app.notify(explanation, severity="warning", markup=False)
             return True
-        if not onboarding.is_awaiting_access(vault):
+        if not onboarding.is_awaiting_access(vault, self._format_switch()):
             return False
-        self._status(onboarding.AWAITING_ACCESS.message)
+        self._status(self.app_sentence(onboarding.AWAITING_ACCESS.message))
         return True
 
     def _vault_label(self, vault: Mapping[str, Any]) -> str:
@@ -2865,6 +3545,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             "vault_delete_key": self.action_delete_key,
             "vault_delete_keys": self.action_delete_keys,
             "vault_rotate": self.action_rotate,
+            "vault_recovery_keys": self.action_recovery_keys,
+            "vault_new_recovery_key": self.action_new_recovery_key,
+            "vault_remove_recovery_key": self.action_remove_recovery_key,
+            "vault_upgrade": self.action_upgrade,
+            "vault_recover_vault": self.action_recover_vault,
         }
         handler = actions.get(event.button.id or "")
         if handler:
@@ -2891,7 +3576,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         async def confirm(recovery_key: str) -> bool:
             nonlocal cancelled
             modal = VaultRecoveryConfirmModal(
-                recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_SETUP,
+                recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_SETUP, **self._recovery_heading(),
             )
             confirmed = bool(await self.app.push_screen_wait(modal))
             cancelled = modal.was_cancelled
@@ -2926,7 +3611,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             ):
                 return
             _log_identity_failure("setup", exc)
-            self.app.notify(tr("Vault setup failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Vault setup failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         self._set_identity_state("ready")
         self.app.notify(tr("Vault identity created."), markup=False)
@@ -2946,7 +3631,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy(tr('Confirming your vault identity…')):
                 result = await _invoke(service, "confirm_identity")
         except Exception as exc:
-            self.app.notify(tr("Could not confirm the vault identity ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not confirm the vault identity ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         confirmation = result.get("confirmation") if isinstance(result, Mapping) else None
         state = confirmation.get("state") if isinstance(confirmation, Mapping) else None
@@ -2973,7 +3658,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy(tr('Checking which vaults you can create…')):
                 options = await _invoke(service, "creatable_vaults", vaults=self._vaults)
         except Exception as exc:
-            self.app.notify(tr("Could not check which vaults you can create ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not check which vaults you can create ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         if not options:
             personal = next((row for row in self._vaults if row.get("kind") == "personal"), None)
@@ -2995,7 +3680,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy(tr('Creating the vault…'), holds_screen=True):
                 await _invoke(service, "create_vault", team=choice.get("team"), name=None, grant_policy="auto")
         except Exception as exc:
-            self.app.notify(tr("Could not create the vault ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not create the vault ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         self.app.notify(tr("Vault created."), markup=False)
         await self._load()
@@ -3074,6 +3759,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if not self._load_is_current(vault_id):
             return
         self._items = [dict(row) for row in raw_rows or []]
+        self._read_went_through(vault_id)
         self._key_names = names
         self._selected_vault_id = vault_id
         self._table_mode = "items"
@@ -3082,12 +3768,23 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if reported is not None:
             self._status(reported)
         elif name_failure is not None:
+            if self._role_withholds(vault_id, "write_items"):
+                self._status(tr(
+                    "Item metadata loaded, but SSH key names could not be read ({reason}).", reason=name_failure))
+                return
             self._status(tr(
                 "Item metadata loaded, but SSH key names could not be read ({reason}). Rename and delete remain available.",
                 reason=name_failure,
             ))
+        elif self._role_withholds(vault_id, "write_items"):
+            self._status(tr("Items loaded. Press v to reveal."))
         else:
-            self._status(tr("Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press V to reveal."))
+            self._status(tr("Items loaded. Use Rename key, Delete key or Delete multiple on SSH keys; press v to reveal."))
+
+    def _role_withholds(self, vault_id: str, permission: str) -> bool:
+        """Whether the reader's role rules *permission* out here: a sentence then doesn't offer it."""
+        vault = next((row for row in self._vaults if row.get("vault_id") == vault_id), None)
+        return vault is not None and refused_by_role(vault, permission, self._format_switch())
 
     def _reported_items_line(self, service: Any, vault_id: str) -> Optional[str]:
         """While the key change is due: which of these items the reported member saved."""
@@ -3119,7 +3816,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             # problem: the caller says what to do instead of listing items.
             raise
         except Exception as exc:
-            return {}, vault_failure_reason(exc)
+            return {}, self.failure_reason(exc)
         names: dict[str, Optional[str]] = {}
         for row in choices or []:
             if isinstance(row, Mapping) and isinstance(row.get("item_id"), str):
@@ -3176,6 +3873,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 "REVEAL",
                 tr("Reveal"),
                 severity="warning",
+                consequences_label=tr("Good to know:"),
             ),
             callback,
         )
@@ -3214,7 +3912,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy(tr("Renaming the vault key…")):
                 result = await _invoke(service, "rename_ssh_key", vault_id=self._selected_vault_id, item_id=item_id, name=new_name)
         except Exception as exc:
-            self.app.notify(tr("Could not rename the vault key ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not rename the vault key ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         name = result["name"] if isinstance(result, Mapping) else new_name
         self.app.notify(tr("Renamed to {name}.", name=self.scrub_for_display(terminal_safe(name))), markup=False)
@@ -3240,7 +3938,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self.run_worker(self._delete_vault_key(item, str(item["item_id"])), group="vault", exclusive=True)
 
     def _notify_key_in_use(self, refusal: VaultKeyInUse) -> None:
-        reason = vault_failure_reason(refusal)
+        reason = self.failure_reason(refusal)
         lines = [f"{reason[0].upper()}{reason[1:]}."]
         lines.extend(self._key_usage_lines(refusal))
         self.app.notify("\n".join(lines), severity="warning", markup=False)
@@ -3273,7 +3971,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         details = {} if isinstance(usage, VaultKeyInUse) else usage
         name = details.get("name") or self._key_names.get(str(item["item_id"])) or tr("(name unknown)")
         fingerprint = details.get("fingerprint") or item.get("public_fingerprint") or ""
-        name = markup_literal(self._display_record_name(name))
+        name = markup_literal(self._display_record_name(name, "key"))
         fingerprint = markup_literal(self.scrub_for_display(terminal_safe(fingerprint)))
 
         def names(values: Sequence[str]) -> str:
@@ -3315,7 +4013,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
     def _delete_key_confirmation(self, item: Mapping[str, Any], usage: Mapping[str, Any]) -> ConfirmActionScreen:
         name = usage.get("name") or self._key_names.get(str(item["item_id"])) or tr("(name unknown)")
         fingerprint = usage.get("fingerprint") or item.get("public_fingerprint") or ""
-        name = markup_literal(self._display_record_name(name))
+        name = markup_literal(self._display_record_name(name, "key"))
         fingerprint = markup_literal(self.scrub_for_display(terminal_safe(fingerprint)))
         is_break_glass = item.get("type") == "break_glass"
         if is_break_glass:
@@ -3380,7 +4078,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 usage = await _invoke(service, "ssh_key_usage", **usage_kwargs)
         except Exception as exc:
             logger.warning("Vault key deletion failed: %s", self._key_deletion_log(exc))
-            self.app.notify(tr("Could not check key usage ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not check key usage ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         refusal = VaultKeyInUse.from_usage(usage)
         if refusal.in_use and not refusal.can_unbind:
@@ -3445,7 +4143,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             offer = exc
         except Exception as exc:
             logger.warning("Vault key deletion failed: %s", self._key_deletion_log(exc))
-            self.app.notify(tr("Could not delete the vault key ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not delete the vault key ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         if offer is not None:
             if await self.app.push_screen_wait(self._unbind_key_confirmation(self._item_for_key(item_id), offer)):
@@ -3505,7 +4203,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 raise TypeError("usage overview is not a mapping")  # not-ui: developer error
         except Exception as exc:
             logger.warning("Vault key usage overview failed: %s", loggable_failure(exc))
-            return None, vault_failure_reason(exc)
+            return None, self.failure_reason(exc)
         return dict(overview), ""
 
     def _delete_keys_modal(
@@ -3676,7 +4374,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 checked = await _invoke(service, "ssh_keys_usage", vault_id=vault_id, item_ids=item_ids, servers=servers)
             except Exception as exc:
                 return [], {}, [tr(
-                    "Could not review selected keys ({reason}). No keys deleted.", reason=vault_failure_reason(exc),
+                    "Could not review selected keys ({reason}). No keys deleted.", reason=self.failure_reason(exc),
                 )]
             for key in item_ids:
                 label = self._display_record_name(self._key_names.get(key) or key)
@@ -3734,12 +4432,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             completed = {result.item_id for result in reported}
             failures = [tr(
                 "{name}: deletion not confirmed ({reason}); refresh to check what remains.",
-                name=self._key_display_name(key), reason=vault_failure_reason(exc),
+                name=self._key_display_name(key), reason=self.failure_reason(exc),
             ) for key in item_ids if key not in completed]
             if not failures:
                 self.app.notify(tr(
                     "Could not finish the deletion ({reason}). Refresh to check its state.",
-                    reason=vault_failure_reason(exc),
+                    reason=self.failure_reason(exc),
                 ), severity="warning", markup=False)
             return reported, failures
 
@@ -3755,7 +4453,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _key_refusal_text(self, refusal: VaultKeyInUse) -> str:
         return trc("between list items that hold commas", "; ").join(
-            [vault_failure_reason(refusal), *self._key_usage_lines(refusal)]
+            [self.failure_reason(refusal), *self._key_usage_lines(refusal)]
         )
 
     @staticmethod
@@ -3770,10 +4468,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         return loggable_failure(error) if error is not None else "unknown"
 
     def _key_deletion_failure(self, item_id: str, error: Exception) -> str:
-        label = self._display_record_name(self._key_names.get(item_id) or item_id)
+        label = self._display_record_name(self._key_names.get(item_id) or item_id, "key")
         if isinstance(error, VaultKeyInUse):
             return f"{label}: {self._key_refusal_text(error)}"
-        return f"{label}: {vault_failure_reason(error)}"
+        return f"{label}: {self.failure_reason(error)}"
 
     def action_exposures(self) -> None:
         if "vault_exposures" in self._forbidden_actions(self._selected_vault())[0]:
@@ -3805,6 +4503,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         rows = exposures.get("data", exposures) if isinstance(exposures, Mapping) else exposures or []
         self._exposures = [dict(row) for row in rows if isinstance(row, Mapping)]
+        self._read_went_through(vault_id)
         self._selected_vault_id = vault_id
         self._table_mode = "exposures"
         self._render_exposures()
@@ -3840,7 +4539,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy(tr('Resolving the exposure…')):
                 await _invoke(service, "resolve_exposure", vault_id=self._selected_vault_id, exposure_id=str(exposure.get("exposure_id") or ""), resolution=values["resolution"], note=values.get("note"))
         except Exception as exc:
-            self.app.notify(tr("Exposure resolution failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Exposure resolution failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         how = {value: label for label, value in _EXPOSURE_RESOLUTIONS}[values["resolution"]]
         self._status(tr("Exposure resolved. {how}.", how=how))
@@ -3860,17 +4559,20 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 if accepted:
                     self.run_worker(self._rotate_exposure(exposure, values), group="vault", exclusive=True)
 
-            self.app.push_screen(
-                ConfirmActionScreen(
+            self._push_naming_first(
+                NamingConfirmScreen(
                     tr("Rotate exposed SSH key"),
                     tr("A replacement key will be installed and proven on each selected host before the old key is removed."),
-                    [tr("A vault key that is due for rotation is rotated first."), tr("A host failure leaves the exposure open."),
+                    [self._words(tr("A vault key that is due to be changed is changed first."),
+                                 tr("A vault key that is due for rotation is rotated first.")),
+                     tr("A host failure leaves the exposure open."),
                      tr("Review the per-host result before resolving the exposure.")],
                     "ROTATE",
                     tr("Rotate key"),
                     severity="warning",
+                    consequences_label=tr("Good to know:"),
                 ),
-                confirmed,
+                confirmed, self._selected_vault_id or "", only_when_due=True,
             )
         self.app.push_screen(VaultExposureActionModal(rotation=True, service=self._service()), callback)
 
@@ -3888,7 +4590,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy(progress, holds_screen=True):
                 result = await _invoke(service, "rotate_ssh_key", vault_id=self._selected_vault_id, item_id=str(exposure["item_id"]), team=values["team"], servers=servers)
         except Exception as exc:
-            self.app.notify(tr("SSH-key rotation failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("SSH-key rotation failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         outcome = result if isinstance(result, Mapping) else {}
         self._rotation_hosts = [dict(host) for host in outcome.get("hosts") or [] if isinstance(host, Mapping)]
@@ -3897,9 +4599,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         first = vault_key_rotated_first(outcome)
         first = f"{first} " if first else ""
         if outcome.get("rotated"):
-            self._status(first + _rotation_summary(outcome.get("exposures")))
+            self._status(self.app_sentence(first) + _rotation_summary(outcome.get("exposures")))
             return
-        message = first + ssh_rotation_failure(outcome, retry="rotate again")  # not-ui: part of an English service sentence
+        retry = "rotate again"  # not-ui: part of an English service sentence
+        message = self.app_sentence(first + ssh_rotation_failure(outcome, retry=retry))
         self._status(message)
         self.app.notify(self.scrub_for_display(message), severity="error", markup=False)
 
@@ -3924,18 +4627,37 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 self.action_recover()
 
         self.app.push_screen(
-            VaultAddDeviceModal(name, key_file_missing=self._identity_state == "custody_missing"), chosen,
+            VaultAddDeviceModal(
+                name, key_file_missing=self._identity_state == "custody_missing", newer=self._newer_on(),
+            ),
+            chosen,
         )
 
     def _stop_add_device(self) -> None:
+        self._stopped_adding = True
         worker, self._add_device_worker = self._add_device_worker, None
         if worker is not None:
             worker.cancel()
 
     async def _add_device(self, name: str) -> None:
+        # While it runs, the sentences that quote *name* are about this computer.
+        self._adding_this_computer = True
+        try:
+            await self._add_this_device(name)
+        finally:
+            self._adding_this_computer = False
+
+    def _own_name_hidden(self, message: str) -> str:
+        """A sentence of adding this computer, which demo mode calls "this computer"."""
+        if not getattr(self, "_adding_this_computer", False):
+            return message
+        return _hide_device_name(self.app, message, self._device_name)
+
+    async def _add_this_device(self, name: str) -> None:
         service = self._service()
         if service is None:
             return
+        self._stopped_adding = False
         try:
             async with self._busy(tr("Asking to add this computer…"), stop=self._stop_add_device) as work:
                 pending = await _invoke(service, "add_device", device_name=name, platform=None)
@@ -3944,30 +4666,94 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 if not identity or not expires_at:
                     raise RuntimeError("missing pending-device approval state")  # not-ui: developer error
                 work.say(tr("Waiting for another device to approve “{name}”…", name=name))
+                self._say_who_approves()
                 self._status(tr(
                     "On a device where your vault is unlocked, open Vault, choose Devices, select “{name}” "
                     "and choose Approve device. No other device? Choose Stop waiting, then Recover.",
                     name=name,
                 ))
-                await self._wait_for_approval(service, work, identity, expires_at)
+                added = await self._wait_for_approval(service, work, identity, expires_at)
         except asyncio.CancelledError:
-            with contextlib.suppress(NoMatches):
-                self._status(tr("Stopped waiting: this computer was not added. Choose Add device to try again, or Recover."))
-            await _cancel_pending_device(service)
+            # Once the keys are stored only the person's own stop removes them.
+            saved = _computer_keys_saved(service)
+            removing = self._stopped_adding and saved is not None
+            self._set_identity_state(self._identity_state)  # nothing is waited for any more
+            said = None if removing and saved == "owed" else saved
+            self._say_stopped_adding(said)  # at once: telling the service may take long
+            await _cancel_pending_device(service, remove_saved=removing)
+            left = _computer_keys_saved(service)
+            if left != said:  # too late, or the keys could not be deleted
+                self._say_stopped_adding(left)
             raise
         except Exception as exc:
             _log_identity_failure("device registration", exc)  # not-ui: log field
+            self._set_identity_state(self._identity_state)
             await _cancel_pending_device(service)
-            reason = vault_failure_reason(exc)
-            self._status(tr("This computer was not added ({reason}). Choose Add device to try again, or Recover.", reason=reason))
+            if self._newer_on() and self._adding_refused(exc):
+                return
+            reason = self.failure_reason(exc)
+            # The status line gives the advice, so the reason in its brackets doesn't.
+            cause = cause_words(self.app, exc)
+            self._status(tr("This computer was not added ({reason}). Choose Add device to try again, or Recover.", reason=cause))
             self.app.notify(tr("Device registration failed ({reason}).", reason=reason), severity="error", markup=False)
             return
-        self.app.notify(tr("This computer is now a vault device."), markup=False)
+        if added.get("confirmed") is False:  # saved, but not yet a vault device
+            self.app.notify(self.app_sentence(str(added.get("next_step"))), severity="warning", markup=False)
+        else:
+            self.app.notify(tr("This computer is now a vault device."), markup=False)
+        for entry in added.get("conflicts") or []:
+            self.app.notify(
+                tr("Not taken over, {entry}", entry=self.scrub_for_display(str(entry))),
+                severity="warning", markup=False)
         await self._load()
+
+    def _say_who_approves(self) -> None:
+        """While this computer waits, adding it again is not what helps."""
+        if not self._newer_on():
+            return
+        next_step = self.query_one("#vault_next_step", Static)
+        next_step.update(self.scrub_for_display(tr("Next: Approve this computer on a computer that opens your vaults")))
+        next_step.add_class("-shown")
+
+    def _say_stopped_adding(self, saved: Optional[str]) -> None:
+        """What is left of the computer whose adding was stopped, by what is stored."""
+        with contextlib.suppress(NoMatches):
+            if saved is None:
+                self._status(tr("Stopped waiting: this computer was not added. Choose Add device to try again, or Recover."))
+            elif saved == "added":
+                self._status(tr("This computer is now a vault device."))
+            else:
+                self._status(tr(
+                    "This computer's keys are saved, but the service has not confirmed the computer yet. "
+                    "Restart Servonaut soon.",
+                ))
+
+    async def _resolve_conflicts(self, conflicts: Sequence[Any]) -> list[Any]:
+        """Ask about each handed-over entry that contradicts what is stored here."""
+        if self._newer_on():
+            decided = await self._decide_differences(conflicts)
+            if decided is not None:
+                return decided
+        accepted = []
+        for conflict in conflicts:
+            if not conflict.askable:
+                continue
+            words = conflict_words(conflict)
+            if await self.app.push_screen_wait(ConfirmActionScreen(
+                tr("Replace a trusted entry?"),
+                literal(self.scrub_for_display(words)),
+                [tr("Only replace it if you know why the two computers differ.")],
+                "replace",  # not-ui: the word to type
+                tr("Replace"),
+                severity="warning",
+                consequences_label=tr("Good to know:"),
+            )):
+                accepted.append(conflict)
+        return accepted
 
     async def _wait_for_approval(
         self, service: Any, work: _RunningWork, identity: Mapping[str, Any], expires_at: str,
-    ) -> None:
+    ) -> Mapping[str, Any]:
         """Poll until another device approves this one, then save its keys here."""
         attempt = 0
         unreachable = False
@@ -3979,10 +4765,11 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 work.say(waiting)
             unreachable = state == "unreachable"
             if state in ("revealed", "unreachable") and approval.get("safety_number"):
+                self._waiting_number = str(approval.get("safety_number"))
                 self._status(tr(
                     "Safety number: {number}. Check that the other device shows "
                     "exactly this number, then approve it there.",
-                    number=approval.get("safety_number"),
+                    number=self._waiting_number,
                 ))
                 waiting = tr("Waiting for the other device to approve…")
                 work.say(waiting)
@@ -3993,8 +4780,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 if not isinstance(approved_payload, Mapping):
                     raise RuntimeError("pending-device approval payload is malformed")  # not-ui: developer error
                 work.say(tr("Saving this computer's vault keys…"))
-                await _invoke(service, "finish_pending_device", approval=approved_payload, identity=identity)
-                return
+                extra: dict[str, Any] = {}
+                if getattr(service, "asks_about_pins", False) is True:
+                    extra["resolve"] = self._resolve_conflicts
+                added = await _invoke(
+                    service, "finish_pending_device", approval=approved_payload, identity=identity, **extra)
+                return added if isinstance(added, Mapping) else {}
             await asyncio.sleep(max(_approval_poll_delay(service, attempt), approval.get("retry_after") or 0))
             attempt += 1
 
@@ -4006,15 +4797,20 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             async with self._busy(tr('Loading devices…')):
                 devices = await _invoke(service, "list_devices")
         except Exception as exc:
-            self.app.notify(tr("Could not load devices ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not load devices ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
         rows = list(devices or [])
         self._devices = [dict(row) for row in rows if isinstance(row, Mapping)]
         # The list names this computer too, so demo mode has to know its name.
         self._device_name = self._device_name or _device_name(service)
         self._table_mode = "devices"
+        self._note_waiting_devices(self._devices)
         self._render_devices()
-        self._status(tr("Device list loaded. To approve a pending device, select it and choose Approve device, then compare its safety number."))
+        waiting = {device.get("status") for device in self._devices} & {"pending", AWAITING_RESET}
+        if waiting == {AWAITING_RESET}:
+            self._status(self._reset_device_sentence())
+        else:
+            self._status(tr("Device list loaded. To approve a pending device, select it and choose Approve device, then compare its safety number."))
         pending = next((row for row, device in enumerate(self._devices) if device.get("status") == "pending"), None)
         if pending is not None:
             # Select the waiting device and bring Approve device into view.
@@ -4035,8 +4831,16 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if not device_id:
             return
 
+        device = dict(self._devices[row])
+        if device.get("status") == AWAITING_RESET:
+            self.app.notify(self._reset_device_sentence(), severity="warning", markup=False)
+            return
+
         async def confirm(sas: str) -> bool:
-            return bool(await self.app.push_screen_wait(VaultSasConfirmModal(sas)))
+            dialog = None
+            if self._newer_on() and getattr(self._service(), "approves_once", False) is True:
+                dialog = self._approval_dialog(sas, device)
+            return bool(await self.app.push_screen_wait(VaultSasConfirmModal(sas) if dialog is None else dialog))
 
         self._approve_worker = self.run_worker(self._approve_device(device_id, confirm), group="vault", exclusive=True)
 
@@ -4056,21 +4860,98 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 result = await _invoke(service, "approve_device", device_id=device_id, confirmation=confirmation)
         except asyncio.CancelledError:
             with contextlib.suppress(NoMatches):
-                self._status(tr("Stopped approving. The device is still waiting: choose Devices to approve it again."))
+                if getattr(service, "approves_once", False) is True:
+                    self._status(tr("Stopped approving. The new computer has to ask again: choose Add device on it once more."))
+                else:
+                    self._status(tr("Stopped approving. The device is still waiting: choose Devices to approve it again."))
             raise
         except Exception as exc:
-            self.app.notify(tr("Device approval failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            await self._approval_failed(service, device_id, exc)
             return
+        await self._reread_devices(service, device_id)
         self._status(tr("Device approved: it can open your vaults now."))
+        if self._newer_on() and self._say_left_out(result):
+            return
+        left_out = result.get("pins_left_out") if isinstance(result, Mapping) else None
+        if type(left_out) is int and left_out > 0:
+            self.app.notify(
+                trn(
+                    "{count} earlier trusted identity did not fit and was not handed over.",
+                    "{count} earlier trusted identities did not fit and were not handed over.",
+                    count=left_out,
+                ),
+                severity="warning", markup=False)
+
+    async def _approval_failed(self, service: Any, device_id: str, exc: Exception) -> None:
+        """Say why a device was not approved, and show where it stands now."""
+        refused = isinstance(exc, VaultDeviceRejected)  # the person said the numbers differ
+        if not refused:
+            self.app.notify(tr("Device approval failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
+        rows = await self._reread_devices(service, device_id, approved=False)
+        if refused:
+            self._status(tr("The device was not added: its safety number was not confirmed. Nothing was handed over to it."))
+        elif rows is not None and not any(
+                row.get("device_id") == device_id and row.get("status") == "pending" for row in rows):
+            self._status(tr("The device is not waiting for approval any more."))
+
+    async def _reread_devices(
+        self, service: Any, device_id: str, *, approved: bool = True,
+    ) -> Optional[list[dict[str, Any]]]:
+        """Show the devices as they are after an approval or a failed one, cursor on that device.
+
+        Returns the rows read. When the list can't be read, an approval that went
+        through still marks its device active; after a failure nothing changes.
+        """
+        listed_rows: Optional[list[dict[str, Any]]] = None
+        try:
+            async with self._busy(tr('Loading devices…')):
+                listed = await _invoke(service, "list_devices")
+            rows = listed_rows = [dict(row) for row in listed or [] if isinstance(row, Mapping)]
+        except Exception as exc:  # noqa: BLE001 - what happened is said all the same
+            logger.info("Could not read the devices again (%s)", loggable_failure(exc))
+            if not approved:
+                return None
+            rows = [{**row, "status": "active"} if row.get("device_id") == device_id else row
+                    for row in self._devices]
+        self._note_waiting_devices(rows)
+        if self._table_mode != "devices":
+            return listed_rows
+        self._devices = rows
+        self._render_devices()
+        at = next((index for index, row in enumerate(rows) if row.get("device_id") == device_id), None)
+        if at is not None:
+            self.query_one("#vault_table", DataTable).move_cursor(row=at)
+        self._sync_facts()
+        self._apply_action_state()
+        return listed_rows
 
     def action_recover(self) -> None:
         if not self._allows_identity_action(*_NEEDS_THIS_DEVICE):
             return
+        service = self._service()
+        if callable(getattr(service, "identity_already_here", None)):
+            self.run_worker(self._recover_unless_here(service), group="vault", exclusive=True)
+        else:
+            self._ask_identity_key()
+
+    async def _recover_unless_here(self, service: Any) -> None:
+        """Ask for the key only where another window or command has not saved the identity meanwhile."""
+        async with self._busy(tr("Checking your vault…")):
+            here = await _invoke(service, "identity_already_here")
+        if here is True:
+            self.app.notify(tr("Your vault identity is already on this computer."), markup=False)
+            await self._load()
+        else:
+            self._ask_identity_key()
+
+    def _ask_identity_key(self, value: str = "", error: str = "") -> None:
         def callback(recovery_key: Optional[str]) -> None:
             if recovery_key:
                 self.run_worker(self._recover(recovery_key), group="vault", exclusive=True)
 
-        self.app.push_screen(VaultSecretPromptModal(tr("Recover vault identity"), tr("Enter the offline recovery key.")), callback)
+        prompt = tr("Enter your identity recovery key.")
+        self.app.push_screen(VaultSecretPromptModal(
+            tr("Recover vault identity"), prompt, printed_key=True, value=value, error=error), callback)
 
     async def _recover(self, recovery_key: str) -> None:
         service = self._service()
@@ -4078,28 +4959,39 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         try:
             async with self._busy(tr("Restoring your vault identity on this computer…"), holds_screen=True):
-                await _invoke(service, "recover", recovery_key=recovery_key, device_name=None, platform=None)
+                recovered = await _invoke(
+                    service, "recover", recovery_key=recovery_key, device_name=None, platform=None)
         except Exception as exc:
             _log_identity_failure("recovery", exc)
-            self.app.notify(tr("Vault recovery failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            if isinstance(exc, RecoveryKeyMismatchError) or str(exc) in _IDENTITY_KEY_REFUSALS:
+                self._ask_identity_key(recovery_key, as_sentence(self.failure_reason(exc)))
+                return
+            self.app.notify(tr("Vault recovery failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
-        self.app.notify(tr("Your vault identity is restored on this computer."), markup=False)
+        here = isinstance(recovered, Mapping) and recovered.get("already_here") is True
+        self.app.notify(tr("Your vault identity is already on this computer.") if here
+                        else tr("Your vault identity is restored on this computer."), markup=False)
         await self._load()
 
     def action_recovery_rotate(self) -> None:
         if not self._allows_identity_action("ready"):
             return
         async def confirm(recovery_key: str) -> bool:
-            return bool(await self.app.push_screen_wait(
-                VaultRecoveryConfirmModal(recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_ROTATE)
-            ))
+            hint = self._words(
+                tr("Cancel keeps your current identity recovery key."), RECOVERY_CANCEL_HINT_ROTATE)
+            return bool(await self.app.push_screen_wait(VaultRecoveryConfirmModal(
+                recovery_key, cancel_hint=hint, **self._recovery_heading(),
+            )))
         def confirmed(accepted: Optional[bool]) -> None:
             if accepted:
                 self.run_worker(self._rotate_recovery_key(confirm), group="vault", exclusive=True)
         from servonaut.screens.snapshot_manager import ConfirmModal
         self.app.push_screen(ConfirmModal(
-            title=tr("Rotate recovery key"),
-            message=tr("Replace your recovery key? The old one stops working once you confirm the new one."),
+            title=self._words(tr("Replace identity recovery key"), tr("Rotate recovery key")),
+            message=self._words(
+                tr("Replace your identity recovery key? The old one stops working once you confirm the new one."),
+                tr("Replace your recovery key? The old one stops working once you confirm the new one."),
+            ),
             danger=True,
         ), confirmed)
 
@@ -4113,15 +5005,23 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             shown.append(await confirmation(recovery_key))
             return shown[-1]
         try:
-            async with self._busy(tr('Replacing your recovery key…'), holds_screen=True):
+            progress = self._words(tr("Replacing your identity recovery key…"), tr('Replacing your recovery key…'))
+            async with self._busy(progress, holds_screen=True):
                 await _invoke(service, "rotate_recovery_key", recovery_confirmation=recorded)
         except Exception as exc:
-            self.app.notify(tr("Recovery-key rotation failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            reason = self.failure_reason(exc)
+            self.app.notify(self._words(
+                tr("Replacing your identity recovery key failed ({reason}).", reason=reason),
+                tr("Recovery-key rotation failed ({reason}).", reason=reason),
+            ), severity="error", markup=False)
             if any(shown):
-                self._status(replaced_recovery_key_message(exc))
+                self._status(replaced_recovery_key_message(exc, newer=self._newer_on()))
             return
         # Never the answer itself: it holds the new key.
-        self._status(tr("Your new recovery key is in use. The old recovery key no longer works."))
+        self._status(self._words(
+            tr("Your new identity recovery key is in use. The old one no longer works."),
+            tr("Your new recovery key is in use. The old recovery key no longer works."),
+        ))
 
     def action_reset(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -4129,21 +5029,23 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self._start_reset("rotate")
 
     def _start_reset(self, reason: str) -> None:
+        if self._own_reset_waits:  # one at a time; the button is hidden meanwhile
+            return
         async def confirm_recovery(recovery_key: str) -> bool:
-            return bool(await self.app.push_screen_wait(
-                VaultRecoveryConfirmModal(recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_RESET)
-            ))
+            return bool(await self.app.push_screen_wait(VaultRecoveryConfirmModal(
+                recovery_key, cancel_hint=RECOVERY_CANCEL_HINT_RESET, **self._recovery_heading(),
+            )))
         self.run_worker(self._ask_reset(confirm_recovery, reason), group="vault", exclusive=True)
 
     def _reported_devices(self) -> Any:
         """The devices the identity status lists; None when it lists none readably."""
         remote = self._identity_status.get("remote")
         devices = remote.get("devices") if isinstance(remote, Mapping) else None
-        redactor = getattr(self.app, "redaction_service", None)
-        if not (isinstance(devices, list) and getattr(self.app, "demo_mode", False) and redactor is not None):
+        if not (isinstance(devices, list) and getattr(self.app, "demo_mode", False)):
             return devices
+        learn_devices(self.app, devices)
         return [
-            {**device, "name": redactor.redact_name(str(device.get("name") or ""))}
+            {**device, "name": stand_in(self.app, "device", device.get("name") or "")}
             if isinstance(device, Mapping) else device
             for device in devices
         ]
@@ -4156,7 +5058,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         async with self._busy(tr("Checking what a reset would lose…")):
             impact = await self._reset_impact(service, reason)
         devices = self._reported_devices() if reason == "lost_all_devices" else ()
-        if await confirm_reset(self.app, impact, self.scrub_text, devices=devices):
+        newer = self._newer_on()
+        words = self._reset_words() if newer else {}
+        if await confirm_reset(self.app, impact, self.scrub_text, devices=devices, newer=newer, **words):
             await self._reset_identity(confirm_recovery, reason)
 
     @staticmethod
@@ -4182,26 +5086,68 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 result = await _invoke(service, "reset_identity", reason=reason, recovery_confirmation=recorded)
         except Exception as exc:
             _log_identity_failure("identity reset", exc)  # not-ui: log field
-            self.app.notify(tr("Identity reset failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Identity reset failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             if any(shown):
-                self._status(spent_recovery_key_message(exc))
+                self._status(spent_recovery_key_message(exc, newer=self._newer_on()))
             return
-        self._status(tr("Identity reset requested. Confirm it through the e-mail, then this screen will verify and save the replacement identity."))
-        attempt = 0
-        try:
-            async with self._busy(tr("Waiting for you to confirm the reset from the e-mail…")):
-                while True:
-                    status = await _invoke(service, "poll_reset_identity")
-                    if isinstance(status, Mapping) and status.get("state") == "confirmed":
-                        self._status(tr(
-                            "Identity reset confirmed for device {device}.",
-                            device=str(status.get("device_id") or ""),
-                        ))
-                        return
-                    await asyncio.sleep(_approval_poll_delay(service, attempt))
-                    attempt += 1
-        except Exception as exc:
-            self.app.notify(tr("Identity reset confirmation failed ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+        self._start_reset_wait(service)
+        self._show_reset_wait()
+        self._apply_action_state()
+
+    def _start_reset_wait(self, service: Any) -> None:
+        """Have the app wait for the reset's e-mail; only this process holds the new keys until then."""
+        reset_wait.start(
+            self.app, service, poll=lambda: _invoke(service, "poll_reset_identity"),
+            delay=lambda attempt: _approval_poll_delay(service, attempt))
+
+    @property
+    def _own_reset_waits(self) -> bool:
+        """Whether a reset asked for here waits for its e-mail."""
+        return reset_wait.running(self.app)
+
+    def _email_step(self) -> Optional[str]:
+        """The next step while only the e-mail can take the identity further."""
+        if self._own_reset_waits or self._reset_asked_here:
+            return tr("Next: Confirm the reset in the e-mail")
+        if self._reset_waits_elsewhere:
+            return tr("Next: Confirm or cancel the reset in the e-mail")
+        return None
+
+    def _show_reset_wait(self) -> None:
+        request = tr(
+            "Identity reset requested. Confirm it through the e-mail. Servonaut saves the new identity then, so "
+            "keep it open; you can leave this screen. If you close it, confirm anyway, then choose Recover and "
+            "enter your new recovery key.")
+        self._standing_status = request  # what another action says is over once it is done
+        self._status(request)
+        self._next_action = None
+        self._name_step_again()
+        self._show_busy()
+
+    def reset_wait_changed(self) -> None:
+        self._show_busy()
+
+    def reset_wait_ended(self, answer: Mapping[str, Any]) -> None:
+        self.run_worker(self._reload_after_reset(answer), group="vault-reset-reload", exclusive=True)
+
+    async def _reload_after_reset(self, answer: Mapping[str, Any]) -> None:
+        """Read everything again once no other vault work runs: the reload would cancel it."""
+        busy = [worker for worker in self.app.workers
+                if worker.node is self and worker.group == "vault" and not worker.is_finished]
+        if busy:
+            with contextlib.suppress(Exception):  # it failed or was cancelled, and said so itself
+                await self.app.workers.wait_for_complete(busy)
+        self.run_worker(self._show_after_reset(answer), group="vault", exclusive=True)
+
+    async def _show_after_reset(self, answer: Mapping[str, Any]) -> None:
+        await self._load()
+        state = answer.get("state")
+        said = (tr("Identity reset confirmed.") if state in ("confirmed", "saved_already")
+                else reset_wait.outcome_sentence(self.app, answer, on_screen=True))
+        if state in reset_wait.NEW_KEY_ENDINGS:
+            self._status(said)  # it names the new recovery key; what the load says would name Recover again
+        elif said and state != reset_wait.ABANDONED:  # that one is said once, by the app
+            self._status(f"{said} {self._status_raw}")
 
     def action_auto_bind(self) -> None:
         """Review and bind personal-vault keys to the servers named like them."""
@@ -4232,7 +5178,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         self.run_worker(self._bind_key_flow(dict(selected)), group="vault", exclusive=True)
 
     def _target_server_label(self, row: Mapping[str, Any]) -> str:
-        name = self.scrub_for_display(row.get("name") or row.get("id") or trc("unnamed server", "server"))
+        name = stand_in(self.app, "server", row.get("name") or row.get("id") or trc("unnamed server", "server"))
         host = self.scrub_for_display(
             row.get("public_ip") or row.get("private_ip") or row.get("hostname") or row.get("host") or ""
         )
@@ -4265,7 +5211,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                         ]
                     except Exception as exc:
                         self.app.notify(
-                            tr("Could not load shared servers ({reason}).", reason=vault_failure_reason(exc)),
+                            tr("Could not load shared servers ({reason}).", reason=self.failure_reason(exc)),
                             severity="error",
                             markup=False,
                         )
@@ -4283,7 +5229,8 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 return
 
         options = [(self._target_server_label(row), row) for row in targets]
-        chosen = await self.app.push_screen_wait(VaultServerTargetModal(options, team_mode=is_team))
+        chosen = await self.app.push_screen_wait(VaultServerTargetModal(
+            options, team_mode=is_team, label=self._target_server_label))
         if chosen is None:
             return
         own: Optional[dict[str, Any]] = None
@@ -4364,7 +5311,9 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             )
         )
         self.run_worker(
-            self._open_import(service, vault_id, self._vault_label(selected), can_break_glass, imported),
+            self._open_import(
+                service, vault_id, terminal_safe(selected.get("name") or tr("Unnamed vault")), can_break_glass,
+                imported),
             group="vault", exclusive=True,
         )
 
@@ -4434,7 +5383,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         except Exception as exc:
             self._status(tr(
                 "{summary} Vault metadata could not be refreshed ({reason}).",
-                summary=message, reason=vault_failure_reason(exc),
+                summary=message, reason=self.failure_reason(exc),
             ))
         else:
             self._vaults = [dict(row) for row in vaults or []]
@@ -4444,15 +5393,17 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 if vault.get("vault_id") == vault_id:
                     self.query_one("#vault_table", DataTable).move_cursor(row=row)
                     break
-            if imported_count > 0 and any(
+            bindable = sum(
                 isinstance(reference, Mapping)
                 and reference.get("source") == "ssh"
                 and reference.get("type") != "break_glass"
                 for reference in references
-            ):
-                self._status(tr(
-                    "{summary} Next: use Bind to server or Auto-bind keys to attach this key to a server.",
-                    summary=message,
+            )
+            if imported_count > 0 and bindable:
+                self._status(trn(
+                    "{summary} Use Bind to server or Auto-bind keys to attach this key to a server.",
+                    "{summary} Use Bind to server or Auto-bind keys to attach these keys to a server.",
+                    count=bindable, summary=message,
                 ))
                 self._next_action = "vault_bind_key"
             else:
@@ -4537,7 +5488,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             self.app.notify(
                 tr(
                     "Native binding was not created; the Bitwarden reference remains ({reason}).",
-                    reason=vault_failure_reason(exc),
+                    reason=self.failure_reason(exc),
                 ),
                 severity="error",
                 markup=False,
@@ -4581,7 +5532,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
                 )
         except Exception as exc:
             self.app.notify(
-                tr("Legacy reference was retained ({reason}).", reason=vault_failure_reason(exc)),
+                tr("Legacy reference was retained ({reason}).", reason=self.failure_reason(exc)),
                 severity="error",
                 markup=False,
             )
@@ -4602,7 +5553,7 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
-        if needs_app_update(selected) and self._refuse_without_access(selected):
+        if needs_app_update(selected, self._format_switch()) and self._refuse_without_access(selected):
             return
         self._selected_vault_id = str(selected.get("vault_id") or "") or None
         self.run_worker(self._load_roster(self._selected_vault_id or ""), group="vault", exclusive=True)
@@ -4621,10 +5572,17 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             return
         roster = vault.get("roster", []) if isinstance(vault, Mapping) else []
         self._roster = [dict(member) for member in roster if isinstance(member, Mapping)]
+        self._read_went_through(vault_id)
         self._selected_vault_id = vault_id
         self._table_mode = "roster"
         self._render_roster()
-        self._status(tr("Roster loaded. Compare safety numbers before approving a changed identity.") if roster else "")
+        said = (
+            tr("Roster loaded.") if self._role_withholds(vault_id, "grant")
+            else tr("Roster loaded. Compare safety numbers before approving a changed identity."))
+        said = self._roster_status(said) if self._newer_on() else said
+        self._status(said if roster else "")
+        if self._nobody_can_be_let_in():
+            self._waits_looked_at(vault_id)
 
     def action_grants(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -4633,11 +5591,12 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
-        if (selected.get("kind") == "personal" or needs_app_update(selected)) \
+        if (selected.get("kind") == "personal" or needs_app_update(selected, self._format_switch())) \
                 and self._refuse_without_access(selected):
             return
         self.run_worker(
-            self._process_grants(str(selected.get("vault_id") or ""), self._vault_label(selected)),
+            self._process_grants(
+                str(selected.get("vault_id") or ""), terminal_safe(selected.get("name") or tr("Unnamed vault"))),
             group="vault", exclusive=True,
         )
 
@@ -4652,12 +5611,54 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             ))
 
         try:
+            asking = self._grant_questions(vault_name) if self._newer_on() else {}
             async with self._busy(tr('Processing access requests…'), holds_screen=True):
-                result = await _invoke(service, "process_grants", vault_id=vault_id, approval=approve)
+                result = await _invoke(service, "process_grants", vault_id=vault_id, approval=approve, **asking)
         except Exception as exc:
-            self.app.notify(tr("Could not process grants ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not process grants ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
             return
-        self._status(grant_summary(result))
+        for run in result if isinstance(result, list) else []:
+            if isinstance(run, Mapping):
+                for key in ("accepted", "skipped", "pending_confirmation"):
+                    learn_people(self.app, run.get(key))
+        self._status(self.app_sentence(grant_summary(result)))
+        if any(isinstance(run, Mapping) and run.get("accepted") for run in (result if isinstance(result, list) else [])):
+            await self._read_after_grants(service, vault_id)
+        if nothing_left_to_confirm(result):
+            self._read_went_through(vault_id)
+            self._waits_looked_at(vault_id)
+
+    async def _read_after_grants(self, service: Any, vault_id: str) -> None:
+        """Read again what letting somebody in changed; what the run said stays on the screen.
+
+        A read that fails leaves what was shown, and says nothing of its own.
+        """
+        async with self._busy(tr("Refreshing the vault…")):
+            await self._note_after_change(service)
+            if self._table_mode == "roster" and self._selected_vault_id == vault_id:
+                await self._read_roster_again(service, vault_id)
+        if self._table_mode == "vaults":
+            self._render_vaults()
+        self._sync_facts()
+        self._apply_action_state()
+        self._apply_roles()
+
+    async def _read_roster_again(self, service: Any, vault_id: str) -> None:
+        """The open member list as it is now, with the cursor on the same person."""
+        try:
+            vault = await _invoke(service, "get_vault", vault_id=vault_id)
+        except Exception as exc:  # noqa: BLE001 - the list on screen stays
+            logger.debug("Could not read the members again: %s", type(exc).__name__)
+            return
+        if self._table_mode != "roster" or self._selected_vault_id != vault_id:
+            return
+        person = (self._selected_row(self._roster) or {}).get("user_id")
+        roster = vault.get("roster", []) if isinstance(vault, Mapping) else []
+        self._roster = [dict(member) for member in roster if isinstance(member, Mapping)]
+        self._render_roster()
+        for row, member in enumerate(self._roster):
+            if person is not None and member.get("user_id") == person:
+                self.query_one("#vault_table", DataTable).move_cursor(row=row)
 
     def action_rotate(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -4666,8 +5667,10 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
-        if (selected.get("kind") == "personal" or needs_app_update(selected)) \
+        if (selected.get("kind") == "personal" or needs_app_update(selected, self._format_switch())) \
                 and self._refuse_without_access(selected):
+            return
+        if self._newer_on() and self._confirm_key_change(selected):
             return
         vault_id = str(selected.get("vault_id") or "")
 
@@ -4675,35 +5678,59 @@ class VaultScreen(ButtonKeysMixin, WorkspaceScreen):
             if confirmed:
                 self.run_worker(self._rotate(vault_id), group="vault", exclusive=True)
 
-        self.app.push_screen(
-            ConfirmActionScreen(
-                tr("Rotate vault key"),
+        self._push_naming_first(
+            NamingConfirmScreen(
+                self._words(tr("Change vault key"), tr("Rotate vault key")),
                 Content.assemble(
                     literal(tr("Vault: {name}", name=self._vault_label(selected))), "\n",
-                    tr("A new vault key version will replace every current grant."),
+                    self._words(
+                        tr("Everybody with access gets a new key. The old one stops working."),
+                        tr("A new vault key version will replace every current grant."),
+                    ),
                 ),
-                [tr("Pending members may remain ungranted until verified."), tr("Open exposures remain until their deployed keys are changed.")],
-                "ROTATE",
-                tr("Rotate"),
+                [
+                    self._words(
+                        tr("Members who wait for access may still have none afterwards."),
+                        tr("Pending members may remain ungranted until verified."),
+                    ),
+                    tr("Open exposures remain until their deployed keys are changed."),
+                ],
+                self._words("CHANGE", "ROTATE"),  # not-ui: the word to type
+                self._words(tr("Change vault key"), tr("Rotate")),
                 severity="warning",
+                consequences_label=tr("Good to know:"),
             ),
-            callback,
+            callback, vault_id,
         )
 
     async def _rotate(self, vault_id: str) -> None:
         service = self._service()
         if service is None:
             return
+        if self._newer_on() and await self._change_key(vault_id):
+            return
         try:
-            async with self._busy(tr('Rotating the vault key…'), holds_screen=True):
+            progress = self._words(tr("Changing the vault key…"), tr('Rotating the vault key…'))
+            async with self._busy(progress, holds_screen=True):
                 result = await _invoke(service, "rotate", vault_id=vault_id)
         except Exception as exc:
             # The reason can be long and name a command: it stays on the screen, a notice would cut it.
-            self._status(tr("Vault rotation failed ({reason}).", reason=vault_failure_reason(exc)))
+            reason = self.failure_reason(exc)
+            if key_change_of(exc) is KeyChange.SENT:
+                self._status(tr("It is not known whether the vault key was changed ({reason}).", reason=reason))
+                self.query_one("#vault_status").scroll_visible(immediate=True)
+                return
+            self._status(self._words(
+                tr("The vault key was not changed ({reason}).", reason=reason),
+                tr("Vault rotation failed ({reason}).", reason=reason),
+            ))
             self.query_one("#vault_status").scroll_visible(immediate=True)
             self.app.notify(
-                tr("The vault key was not rotated. The reason is at the top of this screen."),
+                self._words(
+                    tr("The vault key was not changed. The reason is at the top of this screen."),
+                    tr("The vault key was not rotated. The reason is at the top of this screen."),
+                ),
                 severity="error", markup=False,
             )
             return
-        self._status(rotation_summary(result))
+        self._status(self.app_sentence(rotation_summary(result)))

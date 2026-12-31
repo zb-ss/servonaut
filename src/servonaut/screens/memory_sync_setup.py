@@ -75,7 +75,7 @@ STATE_VAULT_KEY_MISSING = "vault_key_missing"  # the service names a key the vau
 _MOVE_CONFIRM_TITLE = tr("Move key to vault")
 _MOVE_CONFIRM_POINTS = (
     tr("Your Memory Sync passphrase stops working."),
-    tr("Your vault recovery key becomes the only way to recover your synced memory."),
+    tr("Your identity recovery key becomes the only way to recover your synced memory."),
     tr("The config sync key moves separately, from Config snapshots."),
 )
 _MOVE_CONFIRM_MESSAGE = "\n".join([
@@ -556,7 +556,7 @@ class _MemorySyncContentMixin:
 
     _NO_VAULT_HINT = tr(
         "Open your vault to keep this key there instead: no passphrase to "
-        "remember, and your vault recovery key can restore it."
+        "remember, and your identity recovery key can restore it."
     )
 
     @classmethod
@@ -628,7 +628,7 @@ class _MemorySyncContentMixin:
                 Static(tr("[bold]Heads-up[/bold]"), classes="msync_card_title"),
                 Static(
                     tr(
-                        "Your vault recovery key is the only way back to your synced "
+                        "Your identity recovery key is the only way back to your synced "
                         "memory if you lose access to your vault. Keep it safe."
                     ),
                     classes="msync_card_body msync_card_warning",
@@ -1520,7 +1520,7 @@ class _MemorySyncContentMixin:
         return await self._ask_modal(VaultSecretPromptModal(
             tr("Confirm your recovery key"),
             tr(
-                "Type your vault recovery key to show you still have it. It is "
+                "Type your identity recovery key to show you still have it. It is "
                 "checked against your vault and is not stored."
             ),
         ))

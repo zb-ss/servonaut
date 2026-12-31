@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import escape_markup as escape
+from servonaut.utils.vault_demo import learn, learn_key_choices, learn_vaults, vault_text
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -26,6 +27,7 @@ from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._demo_resolve import connection_instance, display_text, replace_instances, team_rows
+from servonaut.screens._vault_command_words import failure_words, newer_on, said_words
 from servonaut.services.shared_servers import is_shared_row
 from servonaut.services.vault import crypto
 from servonaut.services.vault.app_update import needs_app_update
@@ -42,7 +44,6 @@ from servonaut.services.vault.auto_bind import (
 )
 from servonaut.services.vault.display import strip_terminal_controls, terminal_safe
 from servonaut.services.vault.ec2_host_keys import key_family_from_public_key
-from servonaut.services.vault.errors import vault_failure_reason
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
 from servonaut.widgets.busy_indicator import BusyIndicator
 from servonaut.widgets.safe_header import SafeHeader
@@ -155,6 +156,11 @@ class VaultAutoBindReviewModal(ButtonKeysMixin, ModalScreen[bool]):
         self._team = team
         self._team_name = team_name
         self._all_verified = bool(self._review_rows) and all(row.verified for row in self._review_rows)
+
+    def refresh_after_demo_toggle(self) -> None:
+        self.refresh(recompose=True)
+        self.call_after_refresh(
+            lambda: self.query_one("#vault_auto_bind_review_cancel", Button).focus())
 
     def compose(self) -> ComposeResult:
         heading = [Static(tr("Review host keys before binding"), id="auto_bind_review_title")]
@@ -388,7 +394,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         text = strip_terminal_controls(value)
         if not getattr(self.app, "demo_mode", False):
             return text
-        return display_text(self.app, text)
+        return vault_text(self.app, display_text(self.app, text))
 
     def _build_picker_options(self) -> list[tuple[Text, str]]:
         options: list[tuple[Text, str]] = []
@@ -531,12 +537,12 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             detail.update("")
             return
         row = self._rows[table.cursor_row]
-        text = f"{self._server_name(row)}: {row.status_text_for('tui')}"
+        text = f"{self._server_name(row)}: {said_words(self.app, row.status_text_for('tui'))}"
         if row.login and row.login_source:
             login_line = tr("Login: {login} (from {source})", login=row.login, source=row.login_source)
             text += f"\n{login_line}"
         for note in row.notes:
-            note_line = tr("Note: {note}", note=note)
+            note_line = tr("Note: {note}", note=said_words(self.app, note))
             text += f"\n{note_line}"
         if row.host_keys:
             prints = "\n".join(f"  {crypto.ssh_public_fingerprint(key)}" for key in row.host_keys)
@@ -616,8 +622,9 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
         with self._busy.running(tr("Finding your personal vault…"), hold=_ACTIONS) as job:
             try:
                 vaults = await service.list_vaults()
+                learn_vaults(self.app, vaults)
             except Exception as exc:
-                self._status(tr("Could not load your vaults ({reason}).", reason=vault_failure_reason(exc)))
+                self._status(tr("Could not load your vaults ({reason}).", reason=failure_words(self.app, exc)))
                 return
             # Kept rather than raised: team vaults stay usable when the personal one does not check.
             personal_vault_id, personal_fault = None, None
@@ -652,6 +659,10 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     except Exception:
                         logger.debug("Could not inspect teams during auto-bind vault discovery", exc_info=True)
 
+            for row in shared:
+                learn(self.app, "team", row.get("team_name"), row.get("team_slug"))
+            for row in teams_by_slug.values():
+                learn(self.app, "team", row.get("name"), row.get("slug"))
             team_vault_map: dict[str, tuple[str, str, str, str]] = {}
             team_vault_options_raw: list[tuple[str, str, str]] = []
             # Why each team vault is not offered, for when nothing is.
@@ -695,7 +706,8 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     not_offered.append(tr("{vault}: only a team owner or admin can bind its keys", vault=label))
 
             # A vault that cannot be opened is not offered; why is said when nothing else is.
-            unopenable = unopenable_sentence(personal_fault) if personal_fault is not None else None
+            unopenable = (unopenable_sentence(personal_fault, newer=newer_on(self.app))
+                          if personal_fault is not None else None)
             self._has_personal_vault = bool(personal_vault_id) or (personal_fault is not None and unopenable is None)
             self._team_vault_options_raw = team_vault_options_raw
             self._team_vault_map = team_vault_map
@@ -739,7 +751,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     self._rows, self._selected = [], set()
                     self._render_rows()
                     self._status(tr(
-                        "Could not load your vaults ({reason}).", reason=vault_failure_reason(personal_fault),
+                        "Could not load your vaults ({reason}).", reason=failure_words(self.app, personal_fault),
                     ))
                     return
                 if not personal_vault_id:
@@ -764,8 +776,9 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 self._busy.say(job, tr("Reading the names of your vault's SSH keys… this can take a few seconds"))
             try:
                 keys = await service.ssh_key_choices(vault_id=self._vault_id, name_limit=None)
+                learn_key_choices(self.app, keys)
             except Exception as exc:
-                self._status(tr("Could not read your vault's SSH keys ({reason}).", reason=vault_failure_reason(exc)))
+                self._status(tr("Could not read your vault's SSH keys ({reason}).", reason=failure_words(self.app, exc)))
                 return
             if not keys:
                 can_import = bool(self._vault_id and callable(getattr(service, "import_keys", None)))
@@ -829,7 +842,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                     rows = await plan_auto_bind(service, self._servers(), keys)
             except Exception as exc:
                 logger.warning("Auto-bind review failed: %s", type(exc).__name__)
-                self._status(tr("Could not check your servers ({reason}).", reason=vault_failure_reason(exc)))
+                self._status(tr("Could not check your servers ({reason}).", reason=failure_words(self.app, exc)))
                 return
         self._rows = rows
         self._selected = {index for index, row in enumerate(rows) if row.ready}
@@ -979,7 +992,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
             with self._busy.running(tr("Creating vault…"), hold=_ACTIONS):
                 await service.create_vault(team=choice.get("team"), name=None, grant_policy="auto")
         except Exception as exc:
-            self.app.notify(tr("Could not create the vault ({reason}).", reason=vault_failure_reason(exc)), severity="error", markup=False)
+            self.app.notify(tr("Could not create the vault ({reason}).", reason=failure_words(self.app, exc)), severity="error", markup=False)
             return
         self.app.notify(tr("Vault created."), markup=False)
         self.action_reload()
@@ -995,7 +1008,7 @@ class VaultAutoBindScreen(ButtonKeysMixin, WorkspaceScreen):
                 service,
                 self._vault_id,
                 session_service=getattr(self.app, "bw_session_service", None),
-                vault_name=self.scrub_for_display(self._team_name or self._team or tr("Personal vault")),
+                vault_name=self._team_name or self._team or tr("Personal vault"),
                 team_vault=bool(self._team),
             )
         )

@@ -46,7 +46,7 @@ _DIRECT_REQUIREMENTS = {
     "boto3",
     "tabulate",
     "textual>=8.0.0",
-    "cryptography>=42.0",
+    "cryptography>=48.0.1",
     'cryptography<49 ; sys_platform == "darwin" and platform_machine == "x86_64"',
     "bcrypt>=3.2",
     "pynacl>=1.5",

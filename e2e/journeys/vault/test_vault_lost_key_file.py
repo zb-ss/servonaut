@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from textual.app import App
-from textual.widgets import Button, Input
+from textual.widgets import Button, Input, Static
 
 from e2e.harness.waits import wait_for_async
 from e2e.journeys.vault.test_cli_vault import (
@@ -30,16 +30,6 @@ from servonaut.widgets.busy_indicator import BusyIndicator
 pytestmark = [pytest.mark.e2e_pr]
 
 
-class _NotingVaultHost(_VaultHost):
-    def __init__(self, service: Any) -> None:
-        self.notes: list[str] = []
-        super().__init__(service)
-
-    def notify(self, message, *args, **kwargs):  # type: ignore[override]
-        self.notes.append(str(message))
-        return super().notify(message, *args, **kwargs)
-
-
 async def _recover_with(app: App, screen: VaultScreen, recovery_key: str) -> None:
     """Choose Recover and enter *recovery_key*, as a user would."""
     await wait_for_async(lambda: not screen.query_one("#vault_recover", Button).disabled, desc="Recover available")
@@ -50,6 +40,10 @@ async def _recover_with(app: App, screen: VaultScreen, recovery_key: str) -> Non
         and app.screen.query("#vault_secret_input") and app.screen.query("#vault_secret_continue") else None,
         desc="the recovery-key prompt",
     )
+    _enter(prompt, recovery_key)
+
+
+def _enter(prompt: VaultSecretPromptModal, recovery_key: str) -> None:
     prompt.query_one("#vault_secret_input", Input).value = recovery_key
     prompt.query_one("#vault_secret_continue", Button).press()
 
@@ -92,7 +86,7 @@ async def test_a_lost_key_file_is_named_and_recover_unlocks_the_vault_again(
         "  Run: servonaut vault recover"
     )
 
-    app = _NotingVaultHost(_service_for(journey, home, monkeypatch))
+    app = _VaultHost(_service_for(journey, home, monkeypatch))
     async with app.run_test(size=(160, 50)):
         screen = await wait_for_async(
             lambda: app.screen if isinstance(app.screen, VaultScreen) else None, desc="the Vault screen",
@@ -104,11 +98,17 @@ async def test_a_lost_key_file_is_named_and_recover_unlocks_the_vault_again(
         registrations = len(fake_cloud.requests("/api/v1/vault/devices", method="POST"))
         typo = recovery_key[:-1] + ("0" if recovery_key[-1] != "0" else "1")
         await _recover_with(app, screen, typo)
-        await wait_for_async(lambda: any("has a typo" in note for note in app.notes), desc="the typo message")
+        prompt = await wait_for_async(
+            lambda: app.screen if isinstance(app.screen, VaultSecretPromptModal) and any(
+                "has a typo" in str(said.render()) for said in app.screen.query(".vault-secret-error").results(Static)
+            ) else None,
+            desc="the typo message in the prompt",
+        )
+        assert prompt.query_one("#vault_secret_input", Input).value == typo  # to correct, not to type again
         assert len(fake_cloud.requests("/api/v1/vault/devices", method="POST")) == registrations
         assert "vault key file is missing" in _status(screen)
 
-        await _recover_with(app, screen, recovery_key)
+        _enter(prompt, recovery_key)
 
         await _wait_for_status(app, screen, "Identity fingerprint")
         assert not screen.query_one("#vault_busy", BusyIndicator).is_active
