@@ -9,7 +9,7 @@ import pytest
 
 from servonaut.screens._vault_command_words import _buttons, app_words, names_of
 from servonaut.services.vault.removed_keys import _removed_refusal, _returned_refusal
-from servonaut.services.vault.rotation import _after_removal, _recovery_keys_left_out
+from servonaut.services.vault.rotation import after_removal, _recovery_keys_left_out
 
 ROOT = Path(__file__).parents[1] / "src" / "servonaut"
 SERVICES = ROOT / "services" / "vault"
@@ -280,7 +280,7 @@ REMOVE = "`servonaut vault escrow remove"
 def test_sentences_put_together_from_parts_read_well():
     returned = app_words(_returned_refusal(_vault(), KEY, refused=True), newer=True)
     removed = app_words(_removed_refusal(_vault(), KEY, "It came back."), newer=True)
-    after = app_words(_after_removal(VAULT, ["the recovery key"], ConnectionError()), newer=True)
+    after = app_words(after_removal(VAULT, ["the recovery key"], ConnectionError()), newer=True)
 
     assert returned.endswith(
         "Remove it with Remove key under Recovery keys, or choose Change vault key and say whether to keep it.")
