@@ -6,7 +6,7 @@ from typing import Any, NamedTuple, Optional
 
 from textual.content import Content
 
-from servonaut.i18n import tr, trn
+from servonaut.i18n import tr, trc, trn
 from servonaut.screens._vault_blocked import installation_sentence
 from servonaut.screens._vault_status_part import exposed_sentence
 from servonaut.services.vault.display import quoted_person, role_label
@@ -399,7 +399,7 @@ class Words:
             lines.append(inset("• " + tr(
                 "SSH keys stored before today were protected by the older encryption. Replace the important ones "
                 "when you can.")))
-        return [line(tr("Next"), "bold"), *lines] if lines else []
+        return [line(trc("heading above the next steps", "Next"), "bold"), *lines] if lines else []
 
 
 def blocker_words(code: str, *, personal_opens: bool, said: Callable[[str], str]) -> tuple[str, str]:
