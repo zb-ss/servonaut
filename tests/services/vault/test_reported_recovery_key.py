@@ -37,6 +37,10 @@ from test_rotation_items import _Person as _Identity
 _HELD_IT = _Identity(4, "g", "88888888-8888-4888-8888-888888888888")  # leak-guard:allow
 
 
+#: An identity of the owner from before that one.
+_OWNER_FIRST = _Identity(1, "h", "99999999-9999-4999-8999-999999999999")  # leak-guard:allow, an invented id
+
+
 class _Vault(_Service):
     """Removes recovery keys, and wants every live one covered by a key change."""
 
@@ -510,6 +514,32 @@ def test_an_approval_prompt_says_that_the_identity_is_listed_as_reported() -> No
 
     assert "The Servonaut service lists this vault identity as reported lost or stolen." in lines
     assert not any("reported" in line for line in member_approval_lines({"user_id": 3}, "1234", False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arrives", ["while a key is removed", "with the change"])
+async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, monkeypatch, arrives) -> None:
+    """The other key was sealed to before anybody knew of the report."""
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(_OWNER_FIRST, "first"))
+    service.vault["identities"][_OWNER_FIRST.identity_id] = _OWNER_FIRST.wire
+    service.client._pins.approve_retired(_OWNER_FIRST.wire)
+    send = service.request_signed
+
+    async def request(method, path, **kwargs):
+        answer = await send(method, path, **kwargs)
+        if method == "DELETE" if arrives == "while a key is removed" else path.endswith("/rotate"):
+            service.vault["identities"][_OWNER_FIRST.identity_id] = {
+                **_OWNER_FIRST.wire, "trust_status": "compromised"}
+        return answer
+
+    monkeypatch.setattr(service, "request_signed", request)
+    monkeypatch.setattr(service.client, "key_change_due", lambda _vault_id: True)
+
+    result = await service.rotation.rotate(VAULT_ID, ask=_Person(False, *[True] * 9))
+
+    assert service.deletes == ["before"] and _sealed(service) == ["first"]
+    assert [key["escrow_id"] for key in result["reported_recovery_keys"]] == ["first"]
+    assert f"`servonaut vault escrow remove --vault {VAULT_ID} --key first`" in rotation_summary(result)
 
 
 @pytest.mark.asyncio

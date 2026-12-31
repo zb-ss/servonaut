@@ -586,7 +586,7 @@ class RotationService:
             met = first_recipients.judge(
                 self._vaults, vault, first_recipients.sealed_to(grants, str(identity.identity_id)), newer=False,
                 approved=approved)
-        # Read before the change: notes that cannot be read must not hide what the service answers.
+        # Kept for the case that the notes cannot be read once the service has answered.
         reported = self._reported_ids(vault)
         unremoved = await self._remove_declined(vault, declined, record)
         try:
@@ -617,12 +617,13 @@ class RotationService:
         except APIError as exc:
             if clearly_refused(exc.status, exc.code):
                 record.key = KeyChange.NOT_SENT
-            refusal = _coverage_refusal(vault, exc, reported=reported)
+            refusal = _coverage_refusal(vault, exc, reported=self._reported_by_now(vault, reported)[0])
             if refusal is None:
                 raise
             raise VaultRotationBlockedError(refusal) from exc
 
         unnoted = await self._settle_note(vault_id)
+        reported, unread = self._reported_by_now(vault, reported)
         # This client's own finding: nothing of that name is taken from the service.
         result.pop("reported_items_note", None)
         result.pop("others_wait_note", None)
@@ -632,7 +633,7 @@ class RotationService:
         result.pop("first_recipients", None)
         if met is not None:
             result["first_recipients"] = met.first
-        if notes := [note for note in (*unremoved, unnoted) if note]:
+        if notes := [note for note in (*unremoved, unnoted or unread) if note]:
             result["state_note"] = " ".join(notes)
         if escrow_grants and (keys := keys_of_reported_identities(
                 vault, {grant["escrow_id"] for grant in escrow_grants}, reported)):
@@ -654,6 +655,17 @@ class RotationService:
         listed = reported_identity_ids(vault)
         remembered = getattr(getattr(self._vaults, "roster", None), "reported", None)
         return listed if remembered is None else listed | remembered(vault, identities_of(vault) or {})
+
+    def _reported_by_now(self, vault: Mapping[str, Any], before: set[str]) -> tuple[set[str], str | None]:
+        """*before* and what was reported since: every read of the vault can bring a report.
+
+        Notes that cannot be read must not hide what the service answered: they are named in the second value.
+        """
+        try:
+            return before | self._reported_ids(vault), None
+        except Exception as exc:  # noqa: BLE001 - the request was answered already
+            logger.info("Could not read what is reported by now (%s)", type(exc).__name__)
+            return before, not_noted(exc)
 
     async def _decide_reported(
         self, vault: Mapping[str, Any], identity: Any, ask: KeyChangeAnswer, answers: dict[tuple[str, ...], bool],
