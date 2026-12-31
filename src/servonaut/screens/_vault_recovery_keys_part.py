@@ -13,7 +13,7 @@ from servonaut.screens._vault_command_words import failure_words, said_words
 from servonaut.screens._vault_questions import VaultQuestions
 from servonaut.services.vault import recovery_setup
 from servonaut.services.vault.display import rotation_summary
-from servonaut.services.vault.errors import CONTACT_URL, VaultUserError
+from servonaut.services.vault.errors import CONTACT_URL, VaultUserError, done_before
 from servonaut.services.vault.removed_keys import short_id
 from servonaut.services.vault.team_vault_client import VaultKeyChangeSuperseded, VaultKeyChangeUnknown
 from servonaut.utils.markup import cell, literal
@@ -47,8 +47,13 @@ def not_made_sentence(
     """What became of a key that was not made; *shown* holds the dialogs that showed one.
 
     *check* says where to look, for a failure that doesn't say itself what became of a shown key.
+    What was done to other keys before is said as well.
     """
-    reason = scrub(failure_words(app, exc))
+    said = _not_made(scrub(failure_words(app, exc)), exc, shown, questions, check=check)
+    return " ".join([said, *(scrub(said_words(app, note)) for note in done_before(exc))])
+
+
+def _not_made(reason: str, exc: Exception, shown: list[Any], questions: Any, *, check: str) -> str:
     if shown and shown[0].was_cancelled:
         return tr("No recovery key was made. The key that was shown is worthless.")
     if shown and not isinstance(exc, VaultUserError):
@@ -433,15 +438,21 @@ class RecoveryKeysPart:
         opening = sum(
             other.get("opens_current_vault_key") is True and other.get("state_code") != _REMOVED_LISTED
             for other in self._recovery_keys if other.get("escrow_id") != escrow_id)
+        others_shown = any(
+            other.get("state_code") != _REMOVED_LISTED
+            for other in self._recovery_keys if other.get("escrow_id") != escrow_id)
         confirmed: list[bool] = []
         failure: Optional[Exception] = None
         changed, next_step = "", None
         async with self._busy(tr("Checking the vault…"), holds_screen=True) as work:
-            async def confirm(_label: str, _short: str, others_stay: bool) -> bool:
-                # A key removed here before was confirmed then.
-                if row.get("state_code") != _REMOVED_LISTED:
+            async def confirm(label: str, _short: str, others_stay: bool, asked_before: bool = False) -> bool:
+                # The key as read just now, which can be another one than the table shows.
+                read = {"label": label}
+                named["label"] = self.scrub_text(_label_of(read))
+                # A removal of these very keys was confirmed before, unless it means more by now.
+                if not asked_before or (others_shown and not others_stay):
                     dialog = dialogs.RemoveRecoveryKeyScreen(
-                        vault=lambda: self.scrub_text(name), label=lambda: self.scrub_text(_label_of(row)),
+                        vault=lambda: self.scrub_text(name), label=lambda: self.scrub_text(_label_of(read)),
                         key=lambda: self.scrub_text(short_id(escrow_id)),
                         others=(opening or None) if others_stay else 0)
                     dialog.name_first(await self._first_recipients(vault_id))

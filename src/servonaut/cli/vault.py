@@ -67,7 +67,7 @@ from servonaut.services.vault.display import (
 from servonaut.services.vault.errors import (
     UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDeviceRejected,
     VaultDuplicateKey, VaultKeyInUse, VaultUserError,
-    vault_failure_reason,
+    done_before, vault_failure_reason,
     CONTACT_URL,
     NOT_CONFIRMED_YET,
 )
@@ -937,9 +937,7 @@ async def _offer_recovery_key(services: Any, vault_id: str, *, ask: bool, opens:
         print(_RECOVERY_KEY_LIMIT, file=sys.stderr)
     label = _ask_midway(read_line, "Name for the new recovery key [Recovery key]: ").strip() or "Recovery key"
     try:
-        made = await _invoke(
-            services, "setup_escrow", vault_id=vault_id, label=label,
-            recovery_confirmation=_confirm_recovery_key, **_setup_questions())
+        made = await _setup_escrow(services, vault_id, label)
     except StoppedAtQuestion:  # what was done before the offer stays done
         print(f"\nMake one with {command}.", file=sys.stderr)
         raise StoppedAtQuestion(_STOPPED_MIDWAY) from None
@@ -1174,9 +1172,21 @@ async def _say_first_recipients(services: Any, args: argparse.Namespace, output:
         "`servonaut vault verify-member <user id>`.", file=stream)
 
 
+async def _setup_escrow(services: Any, vault_id: str, label: str) -> Any:
+    """Make a recovery key; where that stops, what was done to other keys before is said first."""
+    try:
+        return await _invoke(
+            services, "setup_escrow", vault_id=vault_id, label=label,
+            recovery_confirmation=_confirm_recovery_key, **_setup_questions())
+    except Exception as exc:
+        for note in done_before(exc):
+            print(note, file=sys.stderr)
+        raise
+
+
 async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: bool) -> int:
     """Remove a vault recovery key and change the vault key, after one question for both."""
-    def confirm(label: str, key_id: str, others: bool) -> bool:
+    def confirm(label: str, key_id: str, others: bool, _asked_before: bool = False) -> bool:
         last = "" if others else " No vault recovery key will open this vault afterwards."
         return _confirm(
             args, f'The printed vault recovery key "{label}" (id {key_id}) stops working.{last} '
@@ -2748,14 +2758,7 @@ async def _handle(args: argparse.Namespace) -> int:
                     return _EXIT_USAGE
                 if not await _accepts_recovery_key_limit(services, args.vault):
                     return _EXIT_ABORTED
-                registered = await _invoke(
-                    services,
-                    "setup_escrow",
-                    vault_id=args.vault,
-                    label=args.label,
-                    recovery_confirmation=_confirm_recovery_key,
-                    **_setup_questions(),
-                )
+                registered = await _setup_escrow(services, args.vault, args.label)
                 _say_made_recovery_key(registered, output)
                 if isinstance(registered, Mapping) and registered.get("can_open_vault") is False:
                     print(_RECOVERY_KEY_CANNOT_OPEN, file=sys.stderr)

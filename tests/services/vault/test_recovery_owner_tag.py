@@ -12,7 +12,7 @@ from e2e.harness.fake_cloud import vault_wire
 from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import (
-    chain, crypto_v2, owner_tags, recovery_read, recovery_setup, recovery_trust, recovery_use,
+    chain, crypto, crypto_v2, owner_tags, recovery_read, recovery_setup, recovery_trust, recovery_use,
 )
 from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.command_service import VaultCommandService
@@ -1329,3 +1329,54 @@ def test_the_fake_service_takes_a_tag_of_32_bytes_and_only_in_format_2(
     assert (response is not None) is refused
     if response is not None:
         assert response.status == 422 and '"owner_tag"' in response.text
+
+
+def prove(maker: Maker, row: dict[str, Any]) -> None:
+    """The key has the vault key now, given to it on another computer of the owner."""
+    facts = TWO.verify_recovery_key(row, vault_id=VAULT, owner=ALICE.with_keys)
+    grant = TWO.seal_recovery_grant(maker.team.made.vault_key, maker.team.made.facts, facts, ALICE)
+    row.update(granted_version=1, grant_proof={
+        "version": 1, "granter_identity_id": ALICE.identity_id, "signature": grant["signature"],
+        "sealed_key_sha256": b64(crypto.sha256(base64.b64decode(grant["sealed_private_key"])))})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_then", ["it has the vault key", "its tag is listed, and another id twice"])
+async def test_a_key_that_can_stay_is_not_taken_back(tmp_path: Path, by_then: str) -> None:
+    maker = Maker(tmp_path)
+    kept = await kept_unread(maker)
+    if by_then == "it has the vault key":
+        maker.keys()[0]["owner_tags"] = []
+        prove(maker, maker.keys()[0])
+    else:
+        maker.recovery_key("elsewhere")
+        maker.keys().append({**maker.keys()[-1], "label": "again"})
+    before = len(maker.service.requests())
+
+    assert await recovery_setup._take_back(maker.client, VAULT, kept, "Not kept.") is None
+
+    assert maker.service.requests()[before:] == []
+    assert kept not in maker.state.thrown_away_recovery_keys(VAULT)
+    assert kept not in maker.state.removed_recovery_keys(VAULT)
+
+
+@pytest.mark.asyncio
+async def test_a_new_key_given_the_vault_key_elsewhere_is_said_to_open_the_vault(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    answer, reads = maker.service.request_signed, []
+
+    async def without_its_tag(method: str, path: str, **kwargs: Any) -> Any:
+        if method == "GET" and maker.keys():
+            reads.append(path)
+            if len(reads) == 3:  # after the reads that would give it the vault key and look at the result
+                prove(maker, maker.keys()[0])
+        given = await answer(method, path, **kwargs)
+        if method == "POST" and path.endswith("/escrow"):
+            maker.keys()[0]["owner_tags"] = []
+        return given
+
+    maker.service.request_signed = without_its_tag
+    result = await maker.make()
+
+    assert len(reads) > 3 and result["can_open_vault"] is True and "notes" not in result
+    assert "DELETE" not in [method for method, _ in maker.service.requests()]

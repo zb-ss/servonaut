@@ -690,6 +690,11 @@ def refusal_code(exc: BaseException) -> str | None:
     return None
 
 
+def done_before(exc: BaseException) -> tuple[str, ...]:
+    """What the same run did to the vault before it failed: it stands, and has to be said too."""
+    return tuple(getattr(exc, "done_before", ()))
+
+
 def vault_failure_reason(exc: BaseException) -> str:
     """Return the short reason shown after "... failed" for *exc*, without control characters."""
     return strip_terminal_controls(_failure_reason(exc))

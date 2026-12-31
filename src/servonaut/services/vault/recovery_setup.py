@@ -40,7 +40,7 @@ from .recovery_key_v2 import (
 )
 from .recovery_keys import ShownRecoveryKey, check_label
 from .recovery_line import current_line
-from .removed_keys import command_key, describe, excluded_ids, listed_twice, live_keys, short_id
+from .removed_keys import command_key, describe, excluded_ids, live_keys, short_id
 from .rotation import after_removal
 from .team_vault_client import (
     VaultChangedMeanwhileError, VaultRotationBlockedError, VaultStateError, current_identity, require_current_grant,
@@ -375,8 +375,10 @@ def _first_time(changed: Any) -> str:
     return f" {said}" if said else ""
 
 
-def _removed_and_changed(changed: Any) -> str:
-    return f"Removed, and the vault key was changed.{_first_time(changed)}"
+def _removed_and_changed(removed: list[str], changed: Any) -> str:
+    keys = " and ".join(removed)
+    was = "was" if len(removed) == 1 else "were"
+    return f"{keys[0].upper()}{keys[1:]} {was} removed, and the vault key was changed.{_first_time(changed)}"
 
 
 async def _remove_declined(
@@ -406,7 +408,7 @@ async def _remove_declined(
             removed.append(describe(record_of(case.records(), escrow_id) or {"escrow_id": escrow_id}))
             said += [unnoted] if unnoted else []
         if removed:
-            said.append(_removed_and_changed(await key_change()))
+            said.append(_removed_and_changed(removed, await key_change()))
     except Exception as exc:
         if not removed:
             raise
@@ -565,6 +567,17 @@ async def make(
     case = await read_case(client, vault_id)
     client.require_own_not_reported(case.vault, case.identity)
     notes, told = await _settle(client, vault_id, ask, key_change)
+    try:
+        return await _make_another(client, vault_id, label, confirm, notes, told)
+    except Exception as exc:
+        exc.done_before = tuple(notes)  # see errors.done_before
+        raise
+
+
+async def _make_another(
+    client: Any, vault_id: str, label: str, confirm: Confirmation, notes: list[str], told: list[str],
+) -> dict[str, Any]:
+    """A new key, once nothing is left to settle; *notes* are said with it, *told* is marked then."""
     case = await read_case(client, vault_id)
     # What would stop the registration here stops it before a key is shown.
     client.refuse_change("POST", f"/api/v1/vaults/{vault_id}/escrow")
@@ -613,6 +626,7 @@ async def make(
         as_made = escrow_id in proven or escrow_id in kept_keys_as_made(
             after.chain, after.records(), after.me, {escrow_id: _digest(made.facts)})
         result["listed_as_made"] = as_made and escrow_id not in done.other
+        result["can_open_vault"] = escrow_id in proven or escrow_id in finished_keys(after)
         if not as_made:
             if escrow_id not in _listed(after):
                 notes = [*notes, _TAKEN_NOT_LISTED]
@@ -633,7 +647,7 @@ async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> t
     One the vault key was sent to is removed as any key that may have it,
     whatever the service shows of it.  Neither is removed unless the vault was
     just read and opens here; it is marked then, and never gets the vault key.
-    None: it is listed with its tag by now, or as another key, so it stays.
+    None: it has the vault key or is listed with its tag by now, or as another key, so it stays.
     """
     made = client._state.registered_recovery_keys(vault_id).get(escrow_id)
     sent = escrow_id in client._state.sent_kept_keys(vault_id)
@@ -641,10 +655,11 @@ async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> t
     opens = False
     try:
         now = await read_case(client, vault_id)
-        if made is None or listed_twice(now.vault):  # a removal goes by the id, and is for the key made here
+        # A removal goes by the id, and is for the key made here.
+        if made is None or recovery_key_admin.two_under_one_id(now.vault, escrow_id):
             raise VaultChangedMeanwhileError()
         tags = _noted_tags(client, vault_id, {escrow_id})
-        if tags and escrow_id in _listed(now) and (
+        if escrow_id in finished_keys(now) or tags and escrow_id in _listed(now) and (
                 not _untagged(now, tags) or listed_digests(now.records()).get(escrow_id) != made):
             return None
         recovery_key_admin.require_opens_here(client, now.vault)

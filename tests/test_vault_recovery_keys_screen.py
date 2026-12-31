@@ -64,6 +64,9 @@ class _KeyService(_NewerService):
         self.list_fails: Exception | None = None
         self.sent: list[tuple[str, str]] = []
         self.on_removal = lambda: None
+        #: Whether the removal of the listed keys was asked for before; ``None``: as the row says.
+        self.asked_before: bool | None = None
+        self.not_kept = VaultUserError("escrow recovery key was not confirmed")
 
     async def list_recovery_keys(self, *, vault_id):
         if self.list_fails:
@@ -73,7 +76,7 @@ class _KeyService(_NewerService):
     async def setup_escrow(self, *, vault_id, label, recovery_confirmation, ask, terminal):
         assert terminal is True and ask is not None
         if not await recovery_confirmation(ShownRecoveryKey(_PRINTED, _NEW[:8])):
-            raise VaultUserError("escrow recovery key was not confirmed")
+            raise self.not_kept
         self.sent.append(("make", label))
         if isinstance(self.made, Exception):
             raise self.made
@@ -89,7 +92,8 @@ class _KeyService(_NewerService):
         if self.remove_stops_early:
             raise self.remove_stops_early
         row = next(row for row in self.keys if row["escrow_id"] == key)
-        if not await confirm(row["label"], key[:8], len(self.keys) > 1):
+        asked_before = row.get("state_code") == "removed_listed" if self.asked_before is None else self.asked_before
+        if not await confirm(row["label"], key[:8], len(self.keys) > 1, asked_before):
             return None
         self.sent.append(("remove", key))
         self.on_removal()
@@ -622,7 +626,7 @@ class _AskedTwice(_KeyService):
 
     async def remove_recovery_key(self, *, vault_id, key, confirm):
         for others_stay in (True, False):
-            if not await confirm("Office safe", key[:8], others_stay):
+            if not await confirm("Office safe", key[:8], others_stay, False):
                 return None
         self.sent.append(("remove", key))
         self.keys.clear()
@@ -851,3 +855,56 @@ async def test_a_personal_vault_is_offered_no_new_key(size, keys, monkeypatch) -
             "new computer is your identity recovery key.")
         assert not screen.query_one("#vault_new_recovery_key", Button).display
         assert screen.query_one("#vault_remove_recovery_key", Button).display is bool(keys)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_the_question_names_the_key_as_it_is_listed_now(size) -> None:
+    service = _KeyService([_key(), _key(_SECOND, "Home")])
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=size) as pilot:
+        screen = await _open(app, pilot)
+        service.keys[0]["label"] = "Bank vault"  # after the table was drawn
+        screen.action_remove_recovery_key()
+        dialog = await _dialog(app, pilot, RemoveRecoveryKeyScreen)
+        asked = dialog.query_one("#modal_description", Static).render().plain
+        assert asked.startswith("“Bank vault” (11111111) of “Personal”.")
+        dialog.query_one("#confirm_input", Input).value = "REMOVE"
+        await pilot.pause()
+        dialog.query_one("#btn_confirm", Button).press()
+        await _done(screen)
+        assert _line(screen).startswith("Recovery key “Bank vault” (11111111) was removed.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["other public keys", "no other key stays any more"])
+async def test_a_key_removed_before_is_asked_about_when_the_yes_was_for_something_else(why) -> None:
+    service = _KeyService([_key(state_code="removed_listed"), _key(_SECOND, "Home")])
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open(app, pilot)
+        if why == "other public keys":
+            service.asked_before = False
+        else:
+            del service.keys[1]
+        screen.action_remove_recovery_key()
+        dialog = await _dialog(app, pilot, RemoveRecoveryKeyScreen)
+        await pilot.press("escape")
+        await _done(screen)
+        assert app.screen is not dialog and service.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+async def test_what_was_done_before_a_key_that_is_not_kept_is_said(size) -> None:
+    service = _KeyService()
+    service.not_kept.done_before = ("The old key was removed and the vault key was changed.",)
+    app = _StyledVaultHost(service)
+    async with app.run_test(size=size) as pilot:
+        screen = await _open(app, pilot)
+        await _to_key_dialog(app, pilot, screen)
+        await pilot.press("escape")
+        await _done(screen)
+        assert _line(screen) == (
+            "No recovery key was made. The key that was shown is worthless. "
+            "The old key was removed and the vault key was changed.")

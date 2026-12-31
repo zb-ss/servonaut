@@ -23,8 +23,9 @@ from .start_over import ANOTHER_ADMIN, ESCROW, HELD_BY_MEMBER, access_state, is_
 from .state_note import disk_failed, removal_not_noted
 from .team_vault_client import VaultRotationBlockedError, current_identity
 
-#: Shown the label and short id of the key, and whether another one stays to open the vault.
-RemovalConfirmation = Callable[[str, str, bool], "bool | Awaitable[bool]"]
+#: Shown the label and short id of the key as just read, whether another one stays to open the
+#: vault, and whether this computer noted a removal of exactly these public keys before.
+RemovalConfirmation = Callable[[str, str, bool, bool], "bool | Awaitable[bool]"]
 #: Whether a reset of this person's vault identity waits for its e-mail.
 ResetWaits = Callable[[], Awaitable[bool]]
 
@@ -230,6 +231,11 @@ def _listed_as(vault: Mapping[str, Any], escrow_id: str) -> tuple[str, ...]:
         for row in _standing(vault) if str(row.get("escrow_id")) == escrow_id}))
 
 
+def two_under_one_id(vault: Mapping[str, Any], escrow_id: str) -> bool:
+    """Whether different standing keys share this id, so that a removal could not tell them apart."""
+    return len(_listed_as(vault, escrow_id)) > 1
+
+
 def require_opens_here(vaults: Any, vault: Mapping[str, Any]) -> None:
     """Before a key is removed in a run that changes the vault key: *vault*, read just now, opens here.
 
@@ -262,11 +268,14 @@ async def remove_key(
     label = quoted_label(row.get("label"))
     others = _another_stays(vaults, vault, escrow_id)
     asked_about = _listed_as(vault, escrow_id)
-    if len(asked_about) > 1:
+    if two_under_one_id(vault, escrow_id):
         raise VaultUserError(_TWO_UNDER_ONE_ID.format(key=terminal_safe(short_id(escrow_id)), url=CONTACT_URL))
     keys_digest = readable_digest(row)
+    asked_before = (
+        keys_digest is not None and escrow_id in vaults._state.removed_recovery_keys(vault_id)
+        and vaults._state.removed_as(vault_id).get(escrow_id) == keys_digest)
     while True:
-        answer = confirm(label, short_id(escrow_id), others)
+        answer = confirm(label, short_id(escrow_id), others, asked_before)
         if inspect.isawaitable(answer):
             answer = await answer
         if answer is not True:

@@ -45,8 +45,8 @@ from .recovery_key_v2 import (
 from .state_note import disk_failed, not_noted
 from .owner_tags import record_of
 from .removed_keys import (
-    ReturnedKey, describe, excluded_ids, listed_twice, live_keys, may_remove, quoted_label, remove_command,
-    returned_keys, short_id,
+    ReturnedKey, Revocation, describe, excluded_ids, listed_rows, listed_twice, live_keys, may_remove,
+    quoted_label, remove_command, returned_keys, revocation, short_id,
 )
 from .reported_holder import reported_identity_ids
 from .identity_approval import Shown, approval_body, send_approval
@@ -506,8 +506,9 @@ def _digest_listed(run: _Run, escrow_id: str) -> bytes | None:
 
 
 def _listed(run: _Run, escrow_id: str) -> bool:
-    return any(str(row.get("escrow_id")) == escrow_id and not row.get("revoked_at")
-               for row in run.vault.get("escrow") or ())
+    """Whether the key stands; also where its note of a removal can't be read, as in the plan."""
+    return any(str(row.get("escrow_id")) == escrow_id and revocation(row) is not Revocation.REMOVED
+               for row in listed_rows(run.vault))
 
 
 def _to_remove(plan: RecoveryRotation) -> tuple[str, ...]:

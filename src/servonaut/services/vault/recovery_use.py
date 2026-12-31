@@ -31,6 +31,7 @@ from .recovery_key_v2 import (
     RecoveryRefused,
     build_recovery,
     find_recovery_key,
+    listed_digests,
     open_challenge,
     require_able,
     typed_key,
@@ -191,13 +192,16 @@ async def recover(
 
 async def _up_to_the_key_change(
     client: Any, case: recovery_setup.Case, vault_id: str, printed: str, ask: KeyChangeAnswer | None,
-) -> tuple[FoundRecoveryKey, dict[str, bytes], set[str]]:
-    """Everything a recovery asks and sends before the vault key is changed."""
+) -> tuple[FoundRecoveryKey, dict[str, bytes], dict[str, bytes]]:
+    """Everything a recovery asks and sends before the vault key is changed.
+
+    The key used, and by their ids the public keys that were typed and those turned down.
+    """
     client.require_own_not_reported(case.vault, case.identity)
     _require_not_replaced(client, vault_id, typed_key(printed, vault_format=FORMAT_TWO))
     found = await _find(client, case, printed)
     typed = {found.escrow_id: recovery_keys_digest(found.recovery.public_key, found.recovery.proof_public_key)}
-    declined: set[str] = set()
+    declined: dict[str, bytes] = {}
 
     async def decide_others() -> None:
         kept, removed = await _decide_others(client, case, found, ask)
@@ -264,8 +268,11 @@ def _holds_the_key(client: Any, case: recovery_setup.Case) -> bool:
 
 async def _decide_others(
     client: Any, case: recovery_setup.Case, found: FoundRecoveryKey, ask: KeyChangeAnswer | None,
-) -> tuple[dict[str, bytes], set[str]]:
-    """Before anything is sent: each other key this computer cannot check is typed or removed."""
+) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    """Before anything is sent: each other key this computer cannot check is typed or removed.
+
+    Both answers are for the public keys listed now, not for others under the same id.
+    """
     # The recovery marks the vault, so its rule holds from here on.
     recorded = {*client._state.known_recovery_keys(case.vault_id),
                 *client._state.registered_recovery_keys(case.vault_id)}
@@ -276,18 +283,21 @@ async def _decide_others(
         if record["escrow_id"] not in {found.escrow_id, *excluded_ids(client, case.vault_id)}
     ]
     kept: dict[str, bytes] = {}
-    declined: set[str] = set()
+    declined: dict[str, bytes] = {}
     if others and ask is None:
         keys = ", ".join(short_id(str(record["escrow_id"])) for record in others)
         raise VaultUserError(_ASK_SOMEBODY.format(keys=keys, vault=terminal_safe(case.vault_id)))
     for record in others:
         escrow_id = str(record["escrow_id"])
-        shown = about_recovery_key(RecoveryKeyQuestion(escrow_id, None, "owner_unknown"), type_to_keep=True)
+        digests = listed_digests([record])
+        shown = about_recovery_key(
+            RecoveryKeyQuestion(escrow_id, None, None, "owner_unknown", keys_digest=digests[escrow_id]),
+            type_to_keep=True)
         answer = await digest_if_typed(ask, case.chain, record, shown)
         if answer is None:
             raise VaultUserError(_NOT_DECIDED.format(key=short_id(escrow_id)))
         if answer is False:
-            declined.add(escrow_id)
+            declined.update(digests)
         else:
             kept[escrow_id] = answer
     return kept, declined
@@ -525,13 +535,14 @@ async def _require_granted(client: Any, vault_id: str) -> None:
 
 
 async def _change_key(
-    service: Any, vault_id: str, found: FoundRecoveryKey, typed: dict[str, bytes], declined: set[str], *,
+    service: Any, vault_id: str, found: FoundRecoveryKey, typed: dict[str, bytes], declined: Mapping[str, bytes], *,
     ask: KeyChangeAnswer | None, key_change: KeyChange,
 ) -> dict[str, Any]:
     label = found.recovery.label
     result = Recovered(
         vault_id=vault_id, escrow_id=found.escrow_id, label=label, recovered=True, vault_key_changed=False)
     notes: list[str] = []
+    turned_down = set(declined)
     if found.problem == "owner_compromised":
         notes.append(rotation2.REPORTED_TYPED_KEY)
     elif not found.recovery.owner_verified and found.problem is None:
@@ -542,10 +553,16 @@ async def _change_key(
         other_proof = _lists_another_proof_key(case, found)
         tag_lost = not _lists_own_tag(case, found)
 
-        def answering(question: KeyChangeQuestion) -> Any:
+        async def answering(question: KeyChangeQuestion) -> Any:
             key = question.recovery
-            # Decided before anything was sent: not asked a second time.
-            return False if key is not None and key.escrow_id in declined else ask(question)
+            if key is None or key.escrow_id not in declined:
+                return await answer_of(ask, question)
+            if key.keys_digest == declined[key.escrow_id]:  # decided before anything was sent
+                return False
+            answer = await answer_of(ask, question)
+            if answer is not False:  # other public keys by now, and those stay
+                turned_down.discard(key.escrow_id)
+            return answer
 
         changed = await key_change(None if ask is None else answering, typed)
     except KeyboardInterrupt as stop:  # Ctrl-C at one of the questions: the recovery stands
@@ -570,7 +587,7 @@ async def _change_key(
         result["vault_key_changed"] = True
         rotated = dict(changed or {})
         notes.extend(rotated.pop("recovery_key_change_notes", ()))
-        removed = declined | set(rotated.pop("other_keys_removed", ()))
+        removed = turned_down | set(rotated.pop("other_keys_removed", ()))
         result["rotation"] = rotated
         if removed:
             result["recovery_keys_removed"] = sorted(removed)

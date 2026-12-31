@@ -352,6 +352,7 @@ async def test_another_key_stays_only_when_its_paper_is_typed(tmp_path: Path, ke
 
     assert done["vault_key_changed"] is True, done
     assert [question.type_to_keep for question in asked] == [True]
+    assert "No identity of the owner known here signed it." in asked[0].lines
     listed = {row["escrow_id"]: row["grant_proof"]["version"] for row in owner.keys() if not row["revoked_at"]}
     assert listed == ({owner.key: 2, other: 2} if keeps else {owner.key: 2})
     assert done.get("recovery_keys_removed") == (None if keeps else [other])
@@ -487,3 +488,33 @@ async def test_no_key_change_is_advised_or_made_with_a_key_that_opens_nothing(
         assert "The vault key was not changed: " + NOT_OPEN in said
 
     assert owner.asked_for() == [] and owner.service.answer["current_version"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keeps", [True, False], ids=["kept", "removed"])
+async def test_an_answer_at_a_recovery_is_for_the_keys_listed_then(tmp_path: Path, keeps: bool) -> None:
+    owner = Loser(tmp_path)
+    await owner.lose()
+    _paper, other = owner.other_key()
+    answer, asked = owner.service.request_signed, []
+
+    async def then_another(method: str, path: str, **kwargs: Any) -> Any:
+        given = await answer(method, path, **kwargs)
+        if method == "POST" and path.endswith("/recover"):
+            owner.list_another_under(other)
+            next(row for row in owner.keys() if row["escrow_id"] == other)["grant_proof"] = None
+        return given
+
+    def ask(question: Any) -> bool:
+        asked.append(question)
+        return False if question.type_to_keep else keeps
+
+    owner.service.request_signed = then_another
+    done = await owner.recover(ask=ask)
+
+    first, second = (question.recovery for question in asked)
+    assert (first.escrow_id, second.escrow_id, second.label) == (other, other, "another paper")
+    assert first.keys_digest != second.keys_digest
+    assert done["vault_key_changed"] is True, done
+    assert done.get("recovery_keys_removed") == (None if keeps else [other])
+    assert (other in [row["escrow_id"] for row in owner.keys() if not row["revoked_at"]]) is keeps

@@ -322,6 +322,34 @@ def test_escrow_setup_requires_one_time_recovery_confirmation_and_redacts_json(m
     Service.close.assert_called_once_with()
 
 
+def test_a_stopped_escrow_setup_says_what_was_done_before(monkeypatch, capsys) -> None:
+    stopped = VaultUserError("escrow recovery key was not confirmed")
+    stopped.done_before = ("The old key was removed and the vault key was changed.",)
+
+    class Service:
+        close = MagicMock()
+
+        async def refuse_closed_vault(self, **_kwargs):
+            return None
+
+        async def others_can_read(self, **_kwargs):
+            return True
+
+        async def setup_escrow(self, **_kwargs):
+            raise stopped
+
+    vault.set_vault_service_factory(Service)
+    try:
+        args = _parser().parse_args(["vault", "escrow", "setup", "--vault", VAULT_ID, "--label", "offline"])
+        assert vault.handle_vault_command(args) == 1
+    finally:
+        vault.set_vault_service_factory(None)
+
+    first, second = capsys.readouterr().err.splitlines()[-2:]
+    assert first == "The old key was removed and the vault key was changed."
+    assert "escrow recovery key was not confirmed" in second
+
+
 def test_setup_json_keeps_recovery_key_off_stdout(monkeypatch, capsys) -> None:
     class Service:
         close = MagicMock()
@@ -3078,7 +3106,7 @@ def _removing(monkeypatch, *flags: str, others: bool = True, rotate: Any = None,
 
     async def remove(*, vault_id, key, confirm):
         calls.append("remove")
-        return {"removed": "safe", "id": key, "vault_id": vault_id} if confirm("safe", key, others) else None
+        return {"removed": "safe", "id": key, "vault_id": vault_id} if confirm("safe", key, others, False) else None
 
     async def change(**_kwargs):
         calls.append("rotate")

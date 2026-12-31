@@ -1081,3 +1081,52 @@ async def test_two_recovery_keys_under_one_id_stop_before_any_question(tmp_path:
     await owner.refused("two recovery keys under one ID", ask=owner.answering())
 
     assert owner.asked == [] and owner.service.requests() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["the same keys", "other keys", "keys that cannot be read"])
+async def test_the_question_says_whether_these_very_keys_were_to_be_removed_before(tmp_path: Path, then: str) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key("paper")
+    shown: list[tuple[Any, ...]] = []
+
+    async def remove() -> None:
+        await remove_key(
+            owner.here.vaults, VAULT, key, confirm=lambda *said: shown.append(said) or True, reset_waits=no_reset)
+
+    owner.service.fail[("DELETE", "escrow")] = (APIError(status=500, code="server_error", message="oops"), False)
+    with pytest.raises(VaultUserError):
+        await remove()
+    if then == "other keys":
+        owner.list_another_under(key)
+    elif then == "keys that cannot be read":
+        owner.service.answer["escrow"][0]["kem_public_key"] = "?"
+    await remove()
+
+    label = "another paper" if then == "other keys" else "paper"
+    assert [(said[0], said[3]) for said in shown] == [("paper", False), (label, then == "the same keys")]
+
+
+@pytest.mark.asyncio
+async def test_a_key_whose_note_of_its_removal_cannot_be_read_ends_the_change(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    owner.recovery_key(proven=False)
+    answer, reads = owner.service.request_signed, []
+
+    async def keeps_listing(method: str, path: str, **kwargs: Any) -> Any:
+        if method == "GET":
+            reads.append(path)
+            if len(reads) >= 60:  # it would go on for ever
+                raise RuntimeError("stopped by the test")
+        rows = [dict(row) for row in owner.service.answer["escrow"]]
+        given = await answer(method, path, **kwargs)
+        if method == "DELETE":
+            owner.service.answer["escrow"] = [{**row, "revoked_at": 5} for row in rows]
+        return given
+
+    owner.service.request_signed = keeps_listing
+    with pytest.raises(VaultRotationBlockedError):
+        await owner.rotate(ask=owner.answering(False))
+
+    sent = [method for method, _ in owner.service.requests()]
+    assert len(reads) < 60 and set(sent) == {"DELETE"} and len(sent) <= 2, sent

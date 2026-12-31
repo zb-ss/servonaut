@@ -366,7 +366,7 @@ async def test_the_question_knows_whether_another_key_stays(vaults: Any, listed:
         Client(vaults._state, listed), VAULT_ID, "33333333", confirm=lambda *shown: asked.append(shown),
         reset_waits=no_reset)
 
-    assert asked == [("safe", "33333333", others)]
+    assert asked == [("safe", "33333333", others, False)]
 
 
 @pytest.mark.asyncio
@@ -612,7 +612,7 @@ async def test_it_is_asked_again_when_the_other_recovery_key_goes_meanwhile(
     client = Client(vaults._state, first)
     asked: list = []
 
-    def confirm(_label: str, _short: str, others: bool) -> bool:
+    def confirm(_label: str, _short: str, others: bool, _asked_before: bool) -> bool:
         asked.append(others)
         client.listed = later
         return True if others else second_answer

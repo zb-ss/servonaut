@@ -19,6 +19,7 @@ from servonaut.services.vault import (
     recovery_setup,
     rotation2,
 )
+from servonaut.services.vault.errors import done_before
 from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.recovery_key_v2 import RotationStep, listed_digests, recovery_keys_at_rotation
 from servonaut.services.vault.team_vault_client import VaultUserError
@@ -660,3 +661,25 @@ async def test_a_reported_identity_is_refused_before_a_half_made_key_is_touched(
         await maker.make(ask=maker.answering(False))
 
     assert maker.asked == [] and maker.service.requests() == []
+
+
+@pytest.mark.asyncio
+async def test_a_removal_before_a_new_key_is_said_also_when_that_is_not_kept(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    maker.recovery_key("old paper", proven=False)
+
+    with pytest.raises(VaultUserError, match="was not confirmed") as caught:
+        await maker.make("new paper", ask=lambda _question: False, confirm=lambda _shown: False)
+
+    assert maker.keys() == [] or all(row["revoked_at"] for row in maker.keys())
+    (note,) = done_before(caught.value)
+    assert note.startswith('The vault recovery key "old paper" (id ')
+    assert "was removed, and the vault key was changed." in note
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_said_to_be_done_before_when_nothing_was(tmp_path: Path) -> None:
+    with pytest.raises(VaultUserError) as caught:
+        await Maker(tmp_path).make(confirm=lambda _shown: False)
+
+    assert done_before(caught.value) == ()
