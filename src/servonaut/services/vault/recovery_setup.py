@@ -19,7 +19,7 @@ from servonaut.services.api_client import APIError
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VerifiedChain, VerifiedRecoveryKey
 from .display import (
-    first_recipients_sentence, key_change_notes, no_longer_listed_sentence, quoted_key_label,
+    first_recipients_sentence, key_change_notes, no_longer_listed_sentence, note_said,
     reported_recovery_keys_sentence, terminal_safe,
 )
 from .change_record import KeyChange
@@ -374,8 +374,8 @@ def untagged_kept(case: Case) -> list[str]:
 def kept_sentence(case: Case, escrow_id: str) -> str:
     """For a key kept from an earlier run: the sentence says which paper is meant."""
     label = record_of(case.records(), escrow_id).get("label")
-    name = (f'"{quoted_key_label(label, terminal_safe(label))}" ({short_id(escrow_id)})' if is_label(label)
-            else short_id(escrow_id))
+    note_said("key", label)
+    name = f'"{terminal_safe(label)}" ({short_id(escrow_id)})' if is_label(label) else short_id(escrow_id)
     return _UNTAGGED_KEPT.format(name=name, url=CONTACT_URL)
 
 

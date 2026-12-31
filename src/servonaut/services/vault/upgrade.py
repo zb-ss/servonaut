@@ -683,8 +683,6 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
         client._state.end_refused_removals(vault_id)  # an upgrade removes every recovery key
     except Exception as exc:  # noqa: BLE001 - the upgrade was made
         unnoted = not_noted(exc)
-    key_holders.note_change(
-        client._state, run.vault, made.facts.version, [one.user_id for one in send.recipients])
     result = _done(read, made.facts.version)
     if gone:
         result["no_longer_listed"] = gone

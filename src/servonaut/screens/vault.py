@@ -38,8 +38,8 @@ from servonaut.services.vault.crypto_v2 import RECOVERY_KEY_PREFIXES
 from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
 from servonaut.utils.vault_demo import (
-    exchange_names, learn, learn_create_choices, learn_devices, learn_ids, learn_people, learn_server_choices,
-    learn_team_choices, learn_vaults, stand_in, vault_text,
+    learn, learn_create_choices, learn_devices, learn_ids, learn_people, learn_server_choices,
+    learn_team_choices, learn_vaults, stand_in, vault_text, with_stand_ins,
 )
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -1501,7 +1501,6 @@ def _hide_device_name(app: Any, text: str, device_name: Optional[str]) -> str:
     """
     if device_name and getattr(app, "demo_mode", False):
         redactor = getattr(app, "redaction_service", None)
-        text = exchange_names(app, text)
         shown = redactor.scrub_stream(device_name) if redactor is not None else device_name
         text = text.replace(shown, tr("this computer"))
         return text.replace(device_name, tr("this computer"))
@@ -1654,7 +1653,7 @@ class VaultScreen(
         self._identity_state = "loading"
         self._status_raw = tr("Loading encrypted vault metadata…")
         #: Text whose names can't all be found again, with what demo mode shows for it.
-        self._private_details: dict[str, str] = {}
+        self._private_details: dict[str, Callable[[], str]] = {}
         self._table_mode = "vaults"
         self._roster: list[dict[str, Any]] = []
         self._rotation_hosts: list[dict[str, Any]] = []
@@ -1961,8 +1960,8 @@ class VaultScreen(
         number = getattr(self, "_waiting_number", "")
         if number and getattr(self.app, "demo_mode", False):
             # Six digits look like any figure: only the very number of this wait is taken out.
-            value = exchange_names(self.app, str(value)).replace(number, tr("(hidden)"))
-        return scrub_for_demo(self.app, value)
+            value = str(self._without_private_detail(value)).replace(number, tr("(hidden)"))
+        return scrub_for_demo(self.app, self._without_private_detail(value))
 
     def _private_fact(self, label: str, value: object) -> Content:
         """A safety number: not shown in demo mode."""
@@ -2050,21 +2049,31 @@ class VaultScreen(
         learn(self.app, "server", *(
             host.get("server") for host in self._rotation_hosts))
 
-    def _private_detail(self, said: str, in_demo: str) -> str:
-        """*said*, for which demo mode shows *in_demo*, also when it is switched on later.
+    def _private_detail(self, said: str, in_demo: Callable[[], str]) -> str:
+        """*said*, for which demo mode shows what *in_demo* gives, also when it is switched on later.
 
         For an outcome the services wrote around names and labels somebody chose:
-        demo mode shows none of it rather than guess which words those are.
+        which words those are can't be told from the text.
         """
         if said:
             self._private_details[said] = in_demo
         return said
 
-    def _without_private_detail(self, message: str) -> str:
-        if getattr(self.app, "demo_mode", False):
-            for said, in_demo in self._private_details.items():
-                message = message.replace(said, in_demo)
-        return message
+    def _outcome(self, sentence: Callable[[Any], str], result: Any) -> str:
+        """What *sentence* makes of *result*; demo mode shows it with stand-ins for the names."""
+        return self._private_detail(
+            self.app_sentence(sentence(result)),
+            lambda: self.app_sentence(sentence(with_stand_ins(self.app, result))))
+
+    def _without_private_detail(self, value: Any) -> Any:
+        details = getattr(self, "_private_details", None)
+        if not details or not isinstance(value, str) or not getattr(self.app, "demo_mode", False):
+            return value
+        # The longest first: a shorter one may be the beginning of it.
+        for said in sorted(details, key=len, reverse=True):
+            if said in value:
+                value = value.replace(said, details[said]())
+        return value
 
     def _status(self, message: str) -> None:
         self._learn_records()
@@ -2617,7 +2626,7 @@ class VaultScreen(
 
     def scrub_text(self, value: object) -> str:
         """Text from the service or teammates as inert, redacted display text."""
-        return self.scrub_for_display(terminal_safe(value))
+        return self.scrub_for_display(terminal_safe(self._without_private_detail(value)))
 
     def _fact(self, label: str, value: object, style: str = "") -> Content:
         text = self.scrub_text(value) if value not in (None, "") else "-"
@@ -4627,7 +4636,7 @@ class VaultScreen(
         except Exception as exc:
             said = self._private_detail(
                 tr("SSH-key rotation failed ({reason}).", reason=self.failure_reason(exc)),
-                tr("SSH-key rotation failed. Demo mode hides the details."))
+                lambda: tr("SSH-key rotation failed. Demo mode hides the details."))
             self.app.notify(
                 self.scrub_for_display(self._without_private_detail(said)), severity="error", markup=False)
             return
@@ -4640,12 +4649,12 @@ class VaultScreen(
         if outcome.get("rotated"):
             self._status(self._private_detail(
                 self.app_sentence(first) + _rotation_summary(outcome.get("exposures")),
-                tr("The SSH key was rotated. Demo mode hides the details.")))
+                lambda: tr("The SSH key was rotated. Demo mode hides the details.")))
             return
         retry = "rotate again"  # not-ui: part of an English service sentence
         message = self._private_detail(
             self.app_sentence(first + ssh_rotation_failure(outcome, retry=retry)),
-            tr("The SSH key rotation did not finish. Demo mode hides the details."))
+            lambda: tr("The SSH key rotation did not finish. Demo mode hides the details."))
         self._status(message)
         self.app.notify(
             self.scrub_for_display(self._without_private_detail(message)), severity="error", markup=False)
@@ -5670,7 +5679,7 @@ class VaultScreen(
             if isinstance(run, Mapping):
                 for key in ("accepted", "skipped", "pending_confirmation"):
                     learn_people(self.app, run.get(key))
-        self._status(self.app_sentence(grant_summary(result)))
+        self._status(self._outcome(grant_summary, result))
         if any(isinstance(run, Mapping) and run.get("accepted") for run in (result if isinstance(result, list) else [])):
             await self._read_after_grants(service, vault_id)
         if nothing_left_to_confirm(result):
@@ -5781,4 +5790,4 @@ class VaultScreen(
                 severity="error", markup=False,
             )
             return
-        self._status(self.app_sentence(rotation_summary(result)))
+        self._status(self._outcome(rotation_summary, result))

@@ -84,7 +84,7 @@ class KeyChangePart:
         except Exception as exc:
             self._say_key_not_changed(exc, name, questions)
             return True
-        self._status(self.app_sentence(rotation_summary(result)))
+        self._status(self._outcome(rotation_summary, result))
         return True
 
     def _say_key_not_changed(self, exc: Exception, name: str, questions: Any) -> None:

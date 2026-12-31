@@ -512,7 +512,7 @@ class RecoveryKeysPart:
                 next_step = tr("Next: Change vault key")
         else:
             said = [tr("Recovery key “{label}” ({key}) was removed.", **named),
-                    self.scrub_text(self.app_sentence(rotation_summary(result)))]
+                    self.scrub_text(self._outcome(rotation_summary, result))]
         if isinstance(removed, Mapping) and removed.get("state_note"):
             said.append(self.scrub_text(self.app_sentence(removed["state_note"])))
         return " ".join(said), next_step

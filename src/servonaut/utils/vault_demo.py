@@ -6,12 +6,13 @@ mode off nothing here changes a character.
 """
 from __future__ import annotations
 
+import copy
 from typing import Any, Iterable, Mapping
 
 from servonaut.i18n import tr
 from servonaut.services.redaction_service import LearnedNames, is_learnable_name
 from servonaut.services.vault.display import (
-    NAME_LENGTH, naming_words, person_label, shown_text, terminal_safe, unquoted,
+    NAME_LENGTH, said_names, shown_text, terminal_safe, unquoted,
 )
 from servonaut.services.vault.safety_numbers import numbers_masked
 
@@ -23,6 +24,10 @@ def learned_names(app: Any) -> LearnedNames:
     redactor = getattr(app, "redaction_service", None)
     if redactor is not None and hasattr(redactor, "use_names"):
         redactor.use_names(learned)
+        is_stand_in = getattr(redactor, "is_stand_in", lambda _name: False)
+        for kind, name in said_names():
+            if not is_stand_in(name):
+                learned.learn_forms(kind, _forms(name))
     return learned
 
 
@@ -53,31 +58,51 @@ def _demo_redactor(app: Any) -> Any:
     return redactor
 
 
-def exchange_names(app: Any, text: str) -> str:
-    """Sentences the services built around names: in demo mode the names are exchanged as written.
+#: Where the answers of the vault services keep a name that somebody chose, and whose it is.
+_NAMES = {"display_name": "person", "known_as": "person", "team_name": "team", "label": "key"}
+#: A plain ``name`` is that of a person, except below these keys.
+_NAME_BELOW = {"vault": "vault", "vaults": "vault", "team": "team"}
 
-    Comes before anything else edits *text*, which could leave the words unfindable.
+
+def with_stand_ins(app: Any, data: Any) -> Any:
+    """A copy of an answer of the vault services with a stand-in for every name in it.
+
+    A sentence built from the copy needs no search for names, which would miss one that is
+    very short, has an unusual address or is part of another name.
     """
-    redactor = _demo_redactor(app)
-    if redactor is None:
-        return text
-    whole = getattr(redactor, "whole_stand_in", None)
-    for words, (before, kind, names, after) in naming_words():
-        if words in text:
-            shown = ", ".join(whole(kind, name) if whole else tr("(hidden)") for name in names)
-            text = text.replace(words, f"{before}{shown}{after}")
-    return text
+    learned_names(app)
+    redactor = getattr(app, "redaction_service", None)
+    return _exchanged(redactor, data, "") if hasattr(redactor, "whole_stand_in") else data
 
 
-def person_shown(app: Any, entry: Mapping[str, Any]) -> str:
-    """One vault member for a notice: in demo mode one stand-in for the whole name."""
-    redactor = _demo_redactor(app)
-    if redactor is None:
-        return person_label(entry)
-    name = next((said for key in ("display_name", "name", "email") if (said := str(entry.get(key) or "").strip())),
-                f"user {entry.get('user_id')}")
-    whole = getattr(redactor, "whole_stand_in", None)
-    return whole("person", name) if whole else tr("(hidden)")
+def for_demo(app: Any, data: Any) -> Any:
+    """*data* as it is; in demo mode the copy with stand-ins."""
+    return with_stand_ins(app, data) if getattr(app, "demo_mode", False) else data
+
+
+def _exchanged(redactor: Any, value: Any, below: str) -> Any:
+    if isinstance(value, Mapping):
+        # A row may be of a type that carries more than its keys.
+        row = copy.copy(value) if isinstance(value, dict) else dict(value)
+        for key, item in value.items():
+            row[key] = _exchanged_field(redactor, str(key), item, below)
+        return row
+    if isinstance(value, (list, tuple)):
+        rows = [_exchanged(redactor, item, below) for item in value]
+        return rows if isinstance(value, list) else tuple(rows)
+    return value
+
+
+def _exchanged_field(redactor: Any, key: str, item: Any, below: str) -> Any:
+    if key == "user_id" and item not in (None, ""):
+        return redactor.stand_in_number(item)
+    if isinstance(item, str) and item.strip():
+        if key == "email":
+            swapped = redactor.redact_email(item)
+            return swapped if swapped != item else redactor.whole_stand_in("person", item)
+        kind = _NAME_BELOW.get(below, "person") if key == "name" else _NAMES.get(key)
+        return redactor.whole_stand_in(kind, item) if kind else item
+    return _exchanged(redactor, item, key)
 
 
 def vault_text(app: Any, text: str, *, loose: bool = False) -> str:
@@ -88,7 +113,7 @@ def vault_text(app: Any, text: str, *, loose: bool = False) -> str:
     redactor = _demo_redactor(app)
     if redactor is None:
         return text
-    text = numbers_masked(exchange_names(app, text), tr("(hidden)"))
+    text = numbers_masked(text, tr("(hidden)"))
     ids = getattr(redactor, "redact_vault_ids", None)
     if ids is not None:
         swapped = ids(text, loose=loose)

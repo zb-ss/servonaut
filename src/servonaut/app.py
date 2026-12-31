@@ -1693,12 +1693,13 @@ class ServonautApp(NoticeStartApp):
         """Say who this app's automatic grants just gave vault access to."""
         from servonaut.screens.vault import scrub_for_demo
         from servonaut.services.vault.display import granted_access_lines, no_longer_listed_lines
-        from servonaut.utils.vault_demo import person_shown
+        from servonaut.utils.vault_demo import for_demo
 
-        for line in granted_access_lines(results, functools.partial(person_shown, self)):
+        shown = for_demo(self, results)
+        for line in granted_access_lines(shown):
             self.notify(scrub_for_demo(self, line), title=tr("Access granted"), timeout=10, markup=False)
         # An automatic run can change a vault key: this is the only place its result is shown.
-        for line in no_longer_listed_lines(results):
+        for line in no_longer_listed_lines(shown):
             self.notify(scrub_for_demo(self, line), title=tr("Vault"), timeout=10, markup=False)
         runs = [run for run in results if isinstance(run, dict)] if isinstance(results, list) else []
         for run in runs:

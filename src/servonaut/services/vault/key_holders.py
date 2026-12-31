@@ -32,15 +32,30 @@ def noting(vault_id: str, vault: Mapping[str, Any], version: int) -> Note | None
     return lambda state: _put(state, vault_id, version, holders, _ids(rows))
 
 
-def note_change(state_store: Any, vault: Mapping[str, Any], version: int, user_ids: Iterable[Any]) -> None:
-    """After a key change: the holders of the new key are those who were given it.  Never raises."""
-    rows = _rows(vault)
-    if rows is None:
+def note_change(
+    state_store: Any, vault: Mapping[str, Any], version: int, user_ids: Iterable[Any], answer: Mapping[str, Any],
+) -> None:
+    """After a key change that isn't read again: who was given the new key.  Never raises.
+
+    Whoever the service left out by its *answer* holds nothing.  An answer that
+    doesn't say so, or a read of the new version since, leaves this to the reads.
+    """
+    rows, left_out = _rows(vault), answer.get("skipped_recipients")
+    if rows is None or not isinstance(left_out, list) or not all(
+            isinstance(row, Mapping) and type(row.get("user_id")) is int for row in left_out):
         return
-    given = set(user_ids)
-    holders = [row for row in rows if row.get("user_id") in given]
+    given = {str(user_id) for user_id in user_ids} - _ids(left_out)
+    holders = [row for row in rows if str(row.get("user_id")) in given]
+    vault_id = str(vault["vault_id"])
+
+    def put(state: dict[str, Any]) -> None:
+        known = state.get(SECTION)
+        entry = known.get(vault_id) if isinstance(known, Mapping) else None
+        if not (isinstance(entry, Mapping) and entry.get("version") == version):
+            _put(state, vault_id, version, holders, _ids(rows))
+
     try:
-        state_store.update(lambda state: _put(state, str(vault["vault_id"]), version, holders, _ids(rows)))
+        state_store.update(put)
     except Exception as exc:  # noqa: BLE001 - the key was changed; the next read notes it
         logger.warning("Who holds the new vault key was not remembered: %s", type(exc).__name__)
 

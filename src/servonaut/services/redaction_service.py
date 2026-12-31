@@ -239,7 +239,7 @@ def is_learnable_name(name: object) -> bool:
         return False
     plain = name.strip()
     return (
-        len(plain) >= _SHORTEST_NAME and not plain.isdigit() and plain not in _APP_NAMES
+        len(plain) >= (_SHORTEST_NAME if plain.isascii() else 2) and not plain.isdigit() and plain not in _APP_NAMES
         and _EMAIL_RE.fullmatch(plain) is None
     )
 
@@ -273,6 +273,8 @@ class LearnedNames:
     def __init__(self) -> None:
         #: Real name to the kind of stand-in it gets, in the order learned.
         self.names: dict[str, str] = {}
+        #: Names too short or too plain to be swapped anywhere: only where they stand in quotation marks.
+        self.quoted: dict[str, str] = {}
         self.ids: set[str] = set()
         #: Another way a name is written to the name it shares a stand-in with.
         self.aliases: dict[str, str] = {}
@@ -282,15 +284,19 @@ class LearnedNames:
     def learn(self, kind: str, names) -> None:
         """Remember *names*; *kind* ``"key"`` gets a key stand-in, others a name."""
         for name in names:
-            if is_learnable_name(name) and name.strip() not in self.names:
-                self.names[name.strip()] = kind
-                self.version += 1
+            if is_learnable_name(name):
+                if name.strip() not in self.names:
+                    self.names[name.strip()] = kind
+                    self.version += 1
+            elif isinstance(name, str) and name.strip() and name.strip() not in _APP_NAMES:
+                self.quoted.setdefault(name.strip(), kind)
 
     def learn_forms(self, kind: str, forms) -> None:
         """Remember one name in the several ways it is written."""
         primary = None
         for form in forms:
             if not is_learnable_name(form):
+                self.learn(kind, [form])
                 continue
             plain = form.strip()
             if primary is None:
@@ -470,10 +476,24 @@ class RedactionService:
         plain = name.strip()
         if plain in self._learned.names:
             return self._stand_in_for(plain, self._learned.names[plain])
-        return self.redact_name(plain)
+        fake = self.redact_key_name(plain) if kind == "key" else self.redact_name(plain)
+        self._fake_names.add(fake)
+        return fake
+
+    def is_stand_in(self, name: str) -> bool:
+        return name.strip() in self._fake_names
+
+    def stand_in_number(self, user_id: object) -> int:
+        """Another number for a user's, always the same one."""
+        return 100 + _hash_int(f"user {user_id}", 9900)
 
     def redact_learned_names(self, text: str) -> str:
         """Swap every learned name in *text*: whole words, case as written."""
+        if quoted := self._learned.quoted:
+            names = "|".join(map(re.escape, sorted(quoted, key=len, reverse=True)))
+            text = re.sub(  # in quotation marks, straight or as the screens write them
+                f"(?<=[\"“„])(?:{names})(?=[\"“”])",
+                lambda match: self.whole_stand_in(quoted[match[0]], match[0]), text)
         pattern = self._names_pattern()
         if pattern is None:
             return text

@@ -266,8 +266,6 @@ async def rotate_once(
         result["reported_items_note"] = said[0]
     if gone:
         result["no_longer_listed"] = gone
-    key_holders.note_change(
-        client._state, run.vault, made.facts.version, [grant.get("recipient_user_id") for grant in grants])
     return result
 
 

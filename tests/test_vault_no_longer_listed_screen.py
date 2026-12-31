@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -15,8 +16,9 @@ from servonaut.services.redaction_service import RedactionService
 from servonaut.services.vault import key_holders, recovery_setup, removed_keys, rotation2
 from servonaut.services.vault.removed_keys import quoted_label
 from servonaut.services.vault.command_service import _after_key_change
-from servonaut.services.vault.display import grant_summary, rotation_summary
+from servonaut.services.vault.display import KeyWithheld, grant_summary, rotation_summary
 from servonaut.services.vault.errors import VaultUserError
+from servonaut.utils.vault_demo import for_demo, with_stand_ins
 from tests._async_bounds import wait_until
 from tests.test_cli_vault import VAULT_ID, _parser
 from tests.test_vault_demo_mode import _Host
@@ -103,9 +105,10 @@ def test_demo_mode_leaves_nothing_of_a_hard_name_address_or_vault(person, named)
     run = {"vault": {"kind": "team", **named}, "granted_members": [], "no_longer_listed": [row]}
 
     ServonautApp._announce_vault_grants(host, [run])
+    grants = [run, {"vault": {"kind": "team", "name": "Other vault"}}]
     said = [host.notify.call_args.args[0],
-            scrub_for_demo(host, rotation_summary({"current_version": 2, "no_longer_listed": [row]})),
-            scrub_for_demo(host, grant_summary([run, {"vault": {"kind": "team", "name": "Other vault"}}]))]
+            scrub_for_demo(host, rotation_summary(for_demo(host, {"current_version": 2, "no_longer_listed": [row]}))),
+            scrub_for_demo(host, grant_summary(for_demo(host, grants)))]
 
     real = [value for value in (name, email, *named.values()) if value]
     for shown in said:
@@ -150,6 +153,77 @@ def test_a_notice_is_not_mixed_up_with_an_earlier_one_of_similar_names(earlier: 
     assert second.count(", ") + second.count(" and ") == len(now) - 1
 
 
+def test_every_notice_of_a_run_over_many_vaults_is_without_names() -> None:
+    host = SimpleNamespace(notify=MagicMock(), demo_mode=True, redaction_service=RedactionService())
+    runs = [{"vault": {"kind": "team", "name": f"Quill {at}"},
+             "granted_members": [{"user_id": at, "display_name": "Li"}],
+             "first_recipients": [{"user_id": at, "name": "Li"}],
+             "no_longer_listed": [{"user_id": at, "display_name": "Bo"}]} for at in range(1, 700)]
+
+    ServonautApp._announce_vault_grants(host, runs)
+
+    shown = [call.args[0] for call in host.notify.call_args_list]
+    assert len(shown) == 3 * len(runs)
+    assert not [line for line in shown if "Li" in line or "Bo" in line or "Quill" in line]
+
+
+def test_the_copy_with_stand_ins_keeps_all_but_the_names() -> None:
+    app = SimpleNamespace(demo_mode=False, redaction_service=RedactionService())
+    held = KeyWithheld("their app is too old", user_id=3, name="Zelda Quill", reason="held")
+    run = {"vault": {"kind": "team", "name": "Ops", "vault_id": "v1"}, "skipped": [held], "accepted": [{"user_id": 3}],
+           "current_version": 2, "pending_confirmation": ()}
+
+    copy = with_stand_ins(app, run)
+
+    assert run["skipped"][0]["name"] == "Zelda Quill" and run["vault"]["name"] == "Ops"  # the answer itself stays
+    row = copy["skipped"][0]
+    assert type(row) is KeyWithheld and row.words == held.words and row["reason"] == "held"
+    assert row["name"] != "Zelda Quill" and row["user_id"] == copy["accepted"][0]["user_id"] != 3
+    assert copy["vault"]["name"] != "Ops" and copy["vault"]["vault_id"] == "v1" and copy["current_version"] == 2
+    assert copy["pending_confirmation"] == ()
+    assert for_demo(app, run) is run
+
+
+@pytest.mark.parametrize("name", ["Qx", "42", "张伟"])
+@pytest.mark.parametrize("quotes", ['""', "“”"])
+def test_a_very_short_name_is_hidden_between_quotation_marks(name: str, quotes: str) -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    quoted_label(name)  # said somewhere, read by no screen
+
+    shown = scrub_for_demo(app, f"The 5\" disk's recovery key {quotes[0]}{name}{quotes[1]} opens it, 2 others don't.")
+
+    assert name not in shown and shown.startswith(f"The 5\" disk's recovery key {quotes[0]}")
+    assert shown.endswith(f"{quotes[1]} opens it, 2 others don't.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("navigation_open")
+@pytest.mark.parametrize("switched_on_later", [False, True], ids=["from the start", "switched on later"])
+@pytest.mark.parametrize("what", ["grants", "key change"])
+async def test_the_outcome_on_the_screen_is_without_names_of_any_kind(what: str, switched_on_later: bool) -> None:
+    rows = [{"user_id": 3, "display_name": name} for name in ("Bo and Kim", "Bo", "Qx")]
+    held = [{"user_id": 4, "name": "Kim", "reason": "not_eligible"}]
+    result = {"vault": {"kind": "team", "name": "Ops"}, "current_version": 2, "no_longer_listed": rows,
+              "skipped": held, "first_recipients": [{"user_id": 23, "name": "Li"}]}
+    service = _OnboardingService(vaults=[_vault("owner")])
+    service.rotate = AsyncMock(return_value=result)
+    service.process_grants = AsyncMock(return_value=[result])
+    app = _Host(service, demo=not switched_on_later)
+    async with app.run_test(size=(100, 30)) as pilot:
+        screen = await _open(app, pilot)
+        status = screen.query_one("#vault_status", Static)
+        await (screen._rotate("v-team-owner") if what == "key change" else screen._process_grants("v-team-owner"))
+        await wait_until(lambda: "is no longer listed" in str(status.render()))
+        if switched_on_later:
+            assert "Bo and Kim, Bo, Qx" in str(status.render())  # real outside demo mode
+            app.demo_mode, app.redaction_service = True, RedactionService()
+            screen.refresh_after_demo_toggle()
+
+        said = str(status.render())
+        assert "is no longer listed" in said and "For the first time from this computer" in said
+        assert not {"Bo", "Kim", "Qx", "Li", "23"} & set(re.findall(r"\w+", said)), said
+
+
 # A name is exchanged as a whole: scrubbing it as text would keep the words beside an address or a link.
 _NAMES_WITH_MORE_IN_THEM = ["quill@example.org (Zelda Quill)", "https://example.org/z Zelda Quill", "Personal", "Vault"]
 
@@ -160,8 +234,8 @@ def test_demo_mode_exchanges_the_whole_name(name: str) -> None:
     row = {"user_id": 3, "display_name": name, "email": ""}
     run = {"vault": {"kind": "team", "name": name}, "no_longer_listed": [row]}
 
-    toast = scrub_for_demo(app, grant_summary([run, {"vault": {"kind": "team", "name": "Other"}}]))
-    line = scrub_for_demo(app, rotation_summary({"current_version": 2, "no_longer_listed": [row]}))
+    toast = scrub_for_demo(app, grant_summary(for_demo(app, [run, {"vault": {"kind": "team", "name": "Other"}}])))
+    line = scrub_for_demo(app, rotation_summary(for_demo(app, {"current_version": 2, "no_longer_listed": [row]})))
 
     for shown in (toast, line):
         assert "Zelda" not in shown
@@ -171,7 +245,7 @@ def test_demo_mode_exchanges_the_whole_name(name: str) -> None:
 def test_demo_mode_exchanges_the_names_before_the_computer_name_is_taken_out() -> None:
     app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
     row = {"user_id": 3, "display_name": "Zelda Quill thinkbox", "email": ""}
-    said = rotation_summary({"current_version": 2, "no_longer_listed": [row]})
+    said = rotation_summary(for_demo(app, {"current_version": 2, "no_longer_listed": [row]}))
 
     shown = scrub_for_demo(app, _hide_device_name(app, said, "thinkbox"))
 
