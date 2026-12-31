@@ -371,5 +371,24 @@ async def test_quitting_while_a_reset_waits_asks_first(transfers) -> None:
 
     assert len(pushed) == 1
     said = str(pushed[0]._description)
-    assert "A reset of your vault identity waits for its e-mail" in said
+    assert "A vault identity reset waits for its e-mail" in said
     assert ("Transfers are not finished" in said) is transfers
+
+
+@pytest.mark.asyncio
+async def test_the_quit_question_shows_what_quitting_drops_on_a_short_terminal() -> None:
+    app = _StyledVaultHost(_NewerService())
+    async with app.run_test(size=(100, 30)) as pilot:
+        stub = SimpleNamespace(
+            screen=None, push_screen=lambda screen, callback: app.push_screen(screen, callback),
+            _transfers_active=lambda: False, _reset_waits=lambda: True,
+        )
+        ServonautApp._ask_before_quit(stub)
+        await wait_until(lambda: bool(app.screen.query("DialogBody .dialog-consequence")))
+        await pilot.wait_for_scheduled_animations()
+
+        body = app.screen.query_one("DialogBody")
+        await wait_until(lambda: body.region.height > 0)
+        dropped = app.screen.query_one("DialogBody .dialog-consequence")
+        assert body.region.contains_region(dropped.region)
+        assert not body.allow_vertical_scroll

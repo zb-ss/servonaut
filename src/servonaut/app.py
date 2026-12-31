@@ -4310,8 +4310,8 @@ class ServonautApp(NoticeStartApp):
             consequences.append(tr("Stop every running and queued transfer"))
         if self._reset_waits():
             said.append(tr(
-                "A reset of your vault identity waits for its e-mail. If you quit, confirm it anyway, then choose "
-                "Recover and enter your new recovery key."))
+                "A vault identity reset waits for its e-mail. If you quit, confirm it anyway, then choose Recover "
+                "and enter your new recovery key."))
             consequences.append(tr("Drop the keys of your new vault identity held here"))
 
         async def _answer(confirmed: Optional[bool]) -> None:
