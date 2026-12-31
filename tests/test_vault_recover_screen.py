@@ -11,6 +11,7 @@ from servonaut.screens.vault import VaultSecretPromptModal
 from servonaut.screens.vault_first_recipients import NamingConfirmScreen
 from servonaut.screens.vault_recover import VaultRecoveryGiverScreen, VaultRecoveryNoticeModal
 from servonaut.screens.vault_recovery_keys import RemoveRecoveryKeyScreen
+from servonaut.services.vault import recovery_use
 from servonaut.services.vault.crypto_v2 import format_vault_recovery_key
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.key_change_questions import about_giver
@@ -271,6 +272,18 @@ async def test_a_key_that_was_not_changed_keeps_its_reason_and_names_the_next_st
         assert "the service did not answer" in said and said.endswith("Choose Change vault key.")
         assert _next(screen) == "Next: Change vault key"
         assert [severity for _, severity in notes] == ["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_reason_that_says_to_recover_again_names_no_other_next_step() -> None:
+    answer = _unchanged(_TEAM)
+    answer.update(vault_key_changed=None, reason=recovery_use._CHANGED_BY_ANOTHER.format(vault=_TEAM))
+    del answer["next"]
+    app = _StyledVaultHost(_RecoverService(answer=answer))
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _loaded(app, pilot)
+        said = await _recovered(app, pilot, screen, "Recovered, but it is not known whether your change")
+        assert "Choose Recover this vault again." in said and "Refresh" not in _next(screen)
 
 
 @pytest.mark.asyncio

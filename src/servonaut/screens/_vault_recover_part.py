@@ -22,6 +22,7 @@ from servonaut.services.vault.start_over import (
 _PAPER_HELPS = (ESCROW, ANOTHER_ADMIN, HELD_BY_MEMBER)
 # A reason of the service that already begins by saying the recovery went through.
 _SAYS_RECOVERED = "Recovered"  # not-ui: matches a service line
+_RECOVER_AGAIN = "servonaut vault escrow recover"  # not-ui: matches a service sentence
 
 
 #: Refusals that a key typed again can put right.
@@ -178,7 +179,8 @@ class RecoverVaultPart:
         if not unchanged:
             return
         if recovered.get("vault_key_changed") is None:  # nobody knows: what was said leaves it open
-            self._name_next_step(tr("Next: Refresh"))
+            if _RECOVER_AGAIN not in str(recovered.get("reason")):  # that names its own next step
+                self._name_next_step(tr("Next: Refresh"))
         elif recovered.get("next"):
             self._name_next_step(tr("Next: Change vault key"))
         self.app.notify(

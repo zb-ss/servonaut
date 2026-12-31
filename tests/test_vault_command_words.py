@@ -115,6 +115,8 @@ PAIRS = [
      "Nothing was sent: somebody has to say whether to go on with an identity this computer can't confirm. Choose Recover this vault."),
     ('Recovered, but the vault key was not changed: it was changed again while you were recovering. Run `servonaut vault escrow recover --vault {vault}` again. It may ask you about that change.',
      'Recovered, but the vault key was not changed: it was changed again while you were recovering. Choose Recover this vault again. It may ask you about that change.'),
+    ('Recovered, but it is not known whether your change of the vault key went through: somebody else changed the key while you were recovering. Run `servonaut vault escrow recover --vault {vault}` again. It may ask you about that change.',
+     'Recovered, but it is not known whether your change of the vault key went through: somebody else changed the key while you were recovering. Choose Recover this vault again. It may ask you about that change.'),
     ("Before you can finish the recovery here, approve who changed this vault's key: `servonaut vault grants process`. Then run this again.",
      "Before you can finish the recovery here, approve who changed this vault's key: choose Process grants. Then run this again."),
     ('The vault was recovered, but its key was not changed yet. Change it with `servonaut vault rotate --vault {vault}`.',

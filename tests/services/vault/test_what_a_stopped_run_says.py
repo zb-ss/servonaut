@@ -361,7 +361,8 @@ async def test_a_key_change_somebody_else_was_faster_with_is_not_left_open(
 
 
 @pytest.mark.asyncio
-async def test_a_recovery_that_finds_the_key_changed_by_somebody_else_leaves_nothing_open(tmp_path: Path) -> None:
+@pytest.mark.parametrize("made", [True, False], ids=["ours was made first", "ours was not made"])
+async def test_a_recovery_followed_by_somebody_elses_key_change_leaves_its_own_open(tmp_path: Path, made: bool) -> None:
     """The answer is lost and the vault can't be read then; a moment later it shows a change that left us out."""
     owner = Loser(tmp_path)
     await owner.lose()
@@ -370,22 +371,29 @@ async def test_a_recovery_that_finds_the_key_changed_by_somebody_else_leaves_not
     async def request(method: str, path: str, **kwargs: Any) -> Any:
         sent.append(path)
         if path.endswith("/rotate"):
+            if made:
+                await answer(method, path, **kwargs)
             raise _oops()
         if len(sent) > 1 and sent[-2].endswith("/rotate"):
             raise _oops()
-        if any(one.endswith("/rotate") for one in sent) and owner.service.answer["current_version"] == 1:
-            held = owner.service.answer["my_grant"]
-            _overtake(owner)
-            owner.service.answer["my_grant"] = held
+        if any(one.endswith("/rotate") for one in sent) and not overtaken:
+            overtaken.append(True)
+            shown = owner.service.answer  # the later change gave this person nothing
+            shown["current_version"] += 1
         return await answer(method, path, **kwargs)
 
+    overtaken: list[bool] = []
     owner.service.request_signed = request
 
     done = await owner.recover(ask=_no)
 
-    assert "it was changed again while you were recovering" in done["reason"], done
-    assert done["vault_key_changed"] is False and "next" not in done
-    assert "If the vault key was not changed" not in done["reason"]
+    assert overtaken, "nobody else changed the key"
+    assert done["vault_key_changed"] is None and "next" not in done, done
+    assert owner.service.answer["current_version"] == (3 if made else 2)
+    assert "not known whether your change of the vault key went through" in done["reason"]
+    assert "somebody else changed the key" in done["reason"]
+    assert "was not changed" not in done["reason"]
+    assert f"Run `servonaut vault escrow recover --vault {VAULT}` again" in done["reason"]
 
 
 @pytest.mark.asyncio
