@@ -113,6 +113,8 @@ def _parser() -> argparse.ArgumentParser:
     up.add_argument("--ai-script", type=Path, default=None, metavar="FILE",
                     help="answer `servonaut ai` from FILE: chat replies, the AI quota and stored "
                          "conversations (see e2e/sandbox/ai_script.py for the format)")
+    up.add_argument("--newer-format", action="store_true",
+                    help="switch the newer vault format on, in the app and in the stand-in service")
     up.add_argument("--keep", action="store_true",
                     help="keep the sandbox directory after it stops, renamed to "
                          "<root>.kept-<time> (for inspection; delete it yourself)")
@@ -224,7 +226,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         vault_capabilities=args.vault_capabilities,
                         vault_custody_off=args.vault_custody_off,
                         passphrase_custody_off=args.passphrase_custody_off,
-                        identity_confirmation=args.identity_confirmation)
+                        identity_confirmation=args.identity_confirmation,
+                        newer_format=args.newer_format)
 
     from e2e.sandbox import client
 

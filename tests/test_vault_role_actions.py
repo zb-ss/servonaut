@@ -6,6 +6,7 @@ import pytest
 from textual.widgets import Button, DataTable, Static
 
 from servonaut.screens.vault import VaultScreen
+from servonaut.services.format2_switch import Format2Switch
 from tests._async_bounds import wait_until
 from tests.test_vault_screen import _OnboardingService, _StyledVaultHost
 
@@ -244,3 +245,21 @@ async def test_a_member_without_a_personal_vault_can_still_create_one(size) -> N
         await pilot.press("c")
         await wait_until(lambda: app.screen is not screen)
         assert app.screen.query_one("#vault_create_modal")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("opens_newer", [True, False], ids=["opens it", "needs an update"])
+async def test_a_members_vault_in_the_newer_format_hides_actions_only_where_it_opens(opens_newer) -> None:
+    class _Service(_OnboardingService):
+        async def list_vaults(self):
+            return [{**_vault("member"), "format": 2}]
+
+    service = _Service()
+    service.vaults = type("Client", (), {"_switch": Format2Switch(opens_newer, usable=lambda: True)})()
+    app = _StyledVaultHost(service)
+
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await _open(app, pilot)
+        # Where an update is what is missing, the buttons stay, greyed, and the role is not named.
+        assert _hidden(screen) == (set(_GUARDED) if opens_newer else set())
+        assert screen._selected_needs_update is not opens_newer

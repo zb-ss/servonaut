@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from servonaut.services.api_client import APIClient, APIError, VaultFormatRequiredError
+from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.memory.key_custody import MemoryKeyCustody
 from servonaut.services.vault import crypto, removal
 from servonaut.services.vault.command_service import VaultCommandService
@@ -685,6 +686,20 @@ async def test_starting_over_again_finishes_the_earlier_removal_without_a_second
     assert world.posted == [] and world.forgotten == [(VAULT_ID, USER)]
 
 
+@pytest.mark.asyncio
+async def test_a_review_of_a_vault_removed_from_here_says_it_is_gone(tmp_path):
+    world = World(tmp_path)
+    del world.service.vaults.fetch_vault  # the real one
+    world.state.forget_vault(VAULT_ID)
+
+    with pytest.raises(StartOverRefused) as caught:
+        await world.flow.review(VAULT_ID, [])
+
+    assert caught.value.code == "vault_gone"
+    world.api.request_signed.assert_not_awaited()
+    world.api.get.assert_not_awaited()
+
+
 # -- a request without an answer -------------------------------------------------------
 
 
@@ -1211,3 +1226,14 @@ async def test_an_unreadable_list_leaves_the_new_vault_to_be_tried(tmp_path):
 
     assert result.new_vault == "created"
     world.service.create_vault.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_vault_of_the_newer_format_takes_the_fixed_word(tmp_path):
+    world = World(tmp_path, locked_vault(format=2))
+    world.service.vaults._switch = Format2Switch(True)
+
+    # What has to be typed is the fixed word: the name is only the service's.
+    await refused(world, "name_mismatch")
+
+    assert world.posted == []

@@ -50,7 +50,7 @@ choose **Set up Memory Sync** (or **Unlock Memory Sync**).
   vault unlocks Memory Sync. Without one, you enter a passphrase and your
   private key is wrapped with it on your machine, so the service never sees it.
 - An existing passphrase account can switch with **Move key to vault** or
-  `servonaut memory move-key-to-vault`. The vault recovery key is then the only
+  `servonaut memory move-key-to-vault`. The identity recovery key is then the only
   recovery path. If it and every device are lost, you can only
   [start over with an empty vault](cli-reference.md#starting-over-with-an-empty-personal-vault).
 - **Sync all local memory** pushes every cached server's memory as encrypted

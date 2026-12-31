@@ -13,6 +13,7 @@ import pytest
 
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import crypto
+from tests.services.vault.fake_state import FakeState
 from servonaut.services.vault.app_keys import (
     AppKeyItems,
     AppKeyRef,
@@ -133,15 +134,9 @@ def test_other_item_types_still_refuse_a_public_fingerprint() -> None:
 
 # --- a vault service double with real item crypto -------------------------------
 
-class _State:
+class _State(FakeState):
     def __init__(self) -> None:
-        self.data = {"vault_heads": {}}
-
-    def load(self):
-        return self.data
-
-    def reported_grant_note(self, _vault_id):
-        return None
+        super().__init__()
 
     def record_vault_head(self, vault_id, version, record_hash, checked_against=None) -> None:
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}

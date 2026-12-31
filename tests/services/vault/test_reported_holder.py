@@ -8,8 +8,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.services.vault.fake_state import FakeState, pins_of
+from tests.format2_position import only_off, only_on
 from servonaut.services.vault.reported_holder import reported_grant
 from servonaut.services.vault import crypto
+from servonaut.services.vault.chain import VaultRefused
 from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.items import VaultItemService
@@ -100,8 +103,7 @@ class _Computer:
 
     def __init__(self, tmp_path, *, pinned=(FORMER,)) -> None:
         self.state_path = tmp_path / "vault" / "state.json"
-        self.pins: dict[str, str] = {}
-        seen = RosterPins(lambda: self.pins, self.pins.update)
+        seen = pins_of(VaultLocalState(self.state_path))
         for identity in pinned:
             if identity is FORMER:
                 seen.approve_retired(identity)
@@ -114,11 +116,13 @@ class _Computer:
         self.client = self.restart()
 
     def restart(self):
-        self.client = TeamVaultClient(
-            None, SimpleNamespace(identity=self.local), RosterPins(lambda: self.pins, self.pins.update),
-            VaultLocalState(self.state_path),
-        )
+        state = VaultLocalState(self.state_path)
+        self.client = TeamVaultClient(None, SimpleNamespace(identity=self.local), pins_of(state), state)
         return self.client
+
+    @property
+    def pins(self) -> dict[str, str]:
+        return dict(VaultLocalState(self.state_path).load()["identity_pins"])
 
     def note(self):
         return VaultLocalState(self.state_path).reported_grant_note(VAULT_ID)
@@ -145,10 +149,21 @@ def test_the_grant_opens_only_after_that_identity_was_approved(tmp_path):
     assert computer.note()["fingerprint"] == SAM["fingerprint"]
 
 
-def test_a_pin_from_before_is_not_enough(tmp_path):
+@only_off("with format 2 on that pin opens the vault, for reading and for a key change")
+def test_with_format_2_off_a_pin_from_before_is_not_enough(tmp_path):
     computer = _Computer(tmp_path, pinned=(FORMER, SAM))
     with pytest.raises(VaultReportedHolderApprovalNeeded):
         computer.client.open_my_grant(_vault())
+
+
+@only_on("a pin from before the report opens the vault and allows nothing to be written")
+def test_with_format_2_on_a_pin_from_before_opens_and_writes_nothing(tmp_path):
+    computer, vault = _Computer(tmp_path, pinned=(FORMER, SAM)), _vault()
+
+    assert computer.client.open_my_grant(vault) == SECRET
+
+    with pytest.raises(VaultRefused, match="rotate it first"):
+        computer.client.require_may_write(vault)
 
 
 def _as_admin(vault):
@@ -266,22 +281,22 @@ async def test_the_vault_is_read_again_after_the_answer(tmp_path):
     assert computer.note() is None
 
 
-def _item(author, seed):
+def _item(author, seed, item_id=ITEM_ID):
     item_key, payload = b"k" * 32, {"name": "token", "notes": "", "value": "opaque"}
     nonce, ciphertext = crypto.encrypt_item(
-        item_key, json.dumps(payload).encode(), crypto.item_aad(VAULT_ID, ITEM_ID, "secret", 1),
+        item_key, json.dumps(payload).encode(), crypto.item_aad(VAULT_ID, item_id, "secret", 1),
     )
     wrapped = crypto.seal(item_key, crypto.x25519_public(SECRET))
     author_id = author["identity_id"]
     return {
-        "item_id": ITEM_ID, "type": "secret", "revision": 1, "key_version": 1,
+        "item_id": item_id, "type": "secret", "revision": 1, "key_version": 1,
         "nonce": _b64(nonce), "ciphertext": _b64(ciphertext), "ciphertext_sha256": _b64(crypto.sha256(ciphertext)),
         "public_fingerprint": None, "author_identity_id": author_id,
         "content_signature": _b64(crypto.sign(seed, crypto.item_content_message(
-            VAULT_ID, ITEM_ID, "secret", 1, nonce, ciphertext, None, author_id))),
+            VAULT_ID, item_id, "secret", 1, nonce, ciphertext, None, author_id))),
         "wrapped_item_key": _b64(wrapped), "wrapper_identity_id": author_id,
         "wrap_signature": _b64(crypto.sign(seed, crypto.item_wrap_message(
-            VAULT_ID, ITEM_ID, 1, 1, wrapped, ciphertext, author_id))),
+            VAULT_ID, item_id, 1, 1, wrapped, ciphertext, author_id))),
     }
 
 
@@ -302,7 +317,8 @@ def test_items_saved_under_that_identity_are_read_as_before(tmp_path):
     items = VaultItemService(None, computer.client)
 
     assert items.read_item(vault, _item(FORMER, FORMER_SEED))["value"] == "opaque"
-    assert items.read_item(vault, _item(SAM, SAM_SEED))["value"] == "opaque"
+    second = _item(SAM, SAM_SEED, item_id="cccccccc-cccc-4ccc-8ccc-cccccccccccc")  # leak-guard:allow
+    assert items.read_item(vault, second)["value"] == "opaque"
 
 
 def test_a_re_wrap_signed_with_it_makes_no_item_trusted(tmp_path):

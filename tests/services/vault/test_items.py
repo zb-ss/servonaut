@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from servonaut.services.api_client import APIError
 from servonaut.services.vault import crypto
+from tests.services.vault.fake_state import FakeState
 from servonaut.services.vault.items import VaultItemService
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultStateError
@@ -84,8 +86,17 @@ async def test_fresh_item_write_includes_current_wrapper_identity() -> None:
         async def get_vault(self, _vault_id):
             return vault
 
+        def verify_vault(self, _vault):
+            pass
+
+        def newer_chain(self, _vault_id):
+            return None
+
         def open_my_grant(self, _vault):
             return b"c" * 32
+
+        def require_may_write(self, _vault):
+            pass
 
         def require_no_key_change_due(self, _vault_id):
             pass
@@ -107,15 +118,53 @@ async def test_fresh_item_write_includes_current_wrapper_identity() -> None:
     assert captured["wrapper_identity_id"] == identity.identity_id
 
 
-class _PersonalState:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rotation, permissions, refused", [
+    ({"required": True, "vault_required": True}, {"write_items": True}, True),
+    ({"required": False, "vault_required": True}, {"write_items": True}, True),
+    ({"required": True}, None, True),
+    ({"required": False, "vault_required": False}, {"write_items": True}, False),
+    ({"required": False, "vault_required": True}, {"write_items": False}, False),
+], ids=["both", "somebody-else-changes-it", "older-service", "none", "a-reader-hears-the-service"])
+async def test_nothing_is_encrypted_while_the_vault_key_has_to_be_changed(monkeypatch, rotation, permissions, refused):
+    vault = {
+        "vault_id": "11111111-1111-4111-8111-111111111111", "current_version": 1, "rotation": rotation,
+        "versions": [{"version": 1, "public_key": base64.b64encode(crypto.x25519_public(b"b" * 32)).decode()}],
+        "my_grant": {"version": 1}, **({} if permissions is None else {"permissions": permissions}),
+    }
+    identity = SimpleNamespace(identity_id="33333333-3333-4333-8333-333333333333", signing_seed=b"a" * 32)
+    vaults = SimpleNamespace(
+        _identity_store=SimpleNamespace(identity=identity), verify_vault=lambda _vault: None,
+        newer_chain=lambda _vault_id: None, open_my_grant=lambda _vault: b"c" * 32,
+        require_may_write=lambda _vault: None, require_no_key_change_due=lambda _vault_id: None,
+    )
+    service, sent, encrypted = VaultItemService(None, vaults), [], []
+
+    async def signed(*request):
+        sent.append(request)
+        return {"revision": 1}
+
+    encrypt = crypto.encrypt_item
+    monkeypatch.setattr(service, "_signed", signed)
+    monkeypatch.setattr(crypto, "encrypt_item", lambda *args: encrypted.append(args) or encrypt(*args))
+    write = service._write_once(
+        vault["vault_id"], "22222222-2222-4222-8222-222222222222", "secret",
+        {"name": "token", "notes": "", "value": "opaque"}, expected_revision=0, vault=vault)
+
+    if not refused:
+        await write
+        assert len(sent) == len(encrypted) == 1
+        return
+    with pytest.raises(APIError) as raised:
+        await write
+    assert (raised.value.status, raised.value.code) == (409, "vault_rotation_required")
+    assert raised.value.details == {"current_version": 1}
+    assert sent == [] and encrypted == []
+
+
+class _PersonalState(FakeState):
     def __init__(self) -> None:
-        self.data = {"vault_heads": {}}
-
-    def load(self):
-        return self.data
-
-    def reported_grant_note(self, _vault_id):
-        return None
+        super().__init__()
 
     def record_vault_head(self, vault_id, version, record_hash, checked_against=None) -> None:
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}

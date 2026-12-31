@@ -13,6 +13,7 @@ from textual.widgets import Button, Input, Static
 from servonaut.i18n import tr
 from servonaut.services.vault.display import terminal_safe
 from servonaut.services.vault.items import clean_item_name
+from servonaut.utils.vault_demo import keep_typed, sync_prefill
 from servonaut.widgets.dialogs import (
     DialogActions, DialogBody, DialogFrame, DialogNotificationSpace,
 )
@@ -52,7 +53,11 @@ class VaultRenameKeyModal(ModalScreen[Optional[str]]):
         )
 
     def on_mount(self) -> None:
+        self.refresh_after_demo_toggle()
         self.query_one("#vault_rename_key_input", Input).focus()
+
+    def refresh_after_demo_toggle(self) -> None:
+        sync_prefill(self.app, self.query_one("#vault_rename_key_input", Input), self._current_name)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "vault_rename_key_cancel":
@@ -76,6 +81,7 @@ class VaultRenameKeyModal(ModalScreen[Optional[str]]):
         except ValueError:
             feedback.update(tr("Name must be at most 200 characters."))
             return
+        keep_typed(self.app, name)
         self.dismiss(name)
 
     def action_cancel(self) -> None:

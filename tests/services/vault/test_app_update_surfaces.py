@@ -18,6 +18,7 @@ from servonaut.services.vault.app_keys import PersonalVaultNeedsUpdate
 from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultAppUpdateNeeded
 from servonaut.services.vault.team_vault_client import require_readable
+from tests.format2_position import only_off
 
 _PERSONAL = "Your personal vault uses the new vault format. Update Servonaut on this computer to open it."
 
@@ -57,6 +58,7 @@ def _row(kind: str) -> dict[str, Any]:
     return {"vault_id": f"v-{kind}", "kind": kind, "name": "Platform", "format": 2, "my_grant": None}
 
 
+@only_off("an app that reads the newer format opens such a vault")
 def test_the_vault_list_marks_and_names_what_takes_an_update(capsys: pytest.CaptureFixture[str]) -> None:
     other = {"vault_id": "v-web", "kind": "team", "name": "Web", "my_grant": None}
 
@@ -111,6 +113,7 @@ def _commands(*rows: dict[str, Any]) -> VaultCommandService:
     return command
 
 
+@only_off("an app that reads the newer format opens such a vault")
 @pytest.mark.asyncio
 async def test_a_picker_with_nothing_else_to_offer_asks_for_the_update() -> None:
     command = _commands({**_row("team"), "team": {"slug": "ops"}})
@@ -120,6 +123,7 @@ async def test_a_picker_with_nothing_else_to_offer_asks_for_the_update() -> None
     assert await command.vault_choices(team="web") == []
 
 
+@only_off("an app that reads the newer format opens such a vault")
 @pytest.mark.asyncio
 async def test_looking_up_a_secret_and_recovering_ask_for_the_update_first() -> None:
     command = _commands(_row("team"))
@@ -132,6 +136,7 @@ async def test_looking_up_a_secret_and_recovering_ask_for_the_update_first() -> 
     command.items.list_items.assert_not_called()
 
 
+@only_off("an app that reads the newer format opens such a vault")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["personal", "team"])
 async def test_nothing_is_said_about_who_can_read_a_vault_that_is_refused_next(kind: str) -> None:

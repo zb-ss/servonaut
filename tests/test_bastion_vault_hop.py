@@ -293,6 +293,18 @@ class TestBastionLease:
 
         assert _lease(PROFILE, [BASTION], _Runtime(raises=VaultIdentityMissingError("no identity"))) is None
 
+    def test_a_key_in_a_vault_removed_here_keeps_the_users_setup(self):
+        # Refused before anything is asked, so nothing contradicts anything.
+        from servonaut.services.vault.chain import VaultRefused
+
+        assert _lease(PROFILE, [BASTION], _Runtime(raises=VaultRefused("vault_discarded"))) is None
+
+    def test_a_removed_vault_shown_again_stops_the_connection(self):
+        from servonaut.services.vault.chain import VaultRefused
+
+        with pytest.raises(VaultCredentialError, match="The bastion bastion-1"):
+            _lease(PROFILE, [BASTION], _Runtime(raises=VaultRefused("vault_removed")))
+
     def test_a_moved_bastion_stops_the_connection(self):
         from servonaut.services.vault.bindings import BindingDestinationChangedError
 

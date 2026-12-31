@@ -9,7 +9,7 @@ happened or what to do.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from servonaut.services.api_client import APIError, ClientUpdateRequiredError, VaultFormatRequiredError
@@ -18,6 +18,7 @@ from servonaut.services.retry_after import retry_after_seconds, wait_text
 from servonaut.services.version_policy import compare_versions
 from servonaut.utils.validation import ValidationError
 
+from .change_record import KeyChange
 from .crypto import IntegrityError, UnknownSignerError
 from .display import strip_terminal_controls, terminal_safe
 
@@ -54,7 +55,9 @@ class StartOverRefused(VaultUserError):
     ) -> None:
         if code == "rate_limited":
             reason = reason or wait_text(None)
-        text = (_START_OVER_REFUSALS.get(code) or _START_OVER_REFUSALS["refused"]).format(reason=reason)
+        self.needs_library = code == "needs_update" and bool(reason)
+        template = _NEEDS_LIBRARY if self.needs_library else _START_OVER_REFUSALS.get(code)
+        text = (template or _START_OVER_REFUSALS["refused"]).format(reason=reason)
         if earlier_request_unanswered:
             # Nothing about this attempt says what became of the earlier one.
             text = f"{text.removeprefix(_NOTHING_REMOVED)}. {_EARLIER_REQUEST_OPEN}"
@@ -220,6 +223,11 @@ KEY_USAGE_MISSING = "the Servonaut service returned no usage for this key; revie
 
 
 # Why a recovery key was refused, in the user's terms.
+AWAITING_ACCESS_MESSAGE = (
+    "Waiting for access to your team's vault: an owner's or admin's Servonaut grants it "
+    "while it is open, automatically or after their approval."
+)
+ESCROW_KEY_NOT_REGISTERED = "the supplied escrow key is not registered for this vault"
 RECOVERY_KEY_NOT_A_KEY = (
     "that is not a recovery key: a recovery key starts with SVRK1- and has 11 groups of five characters"
 )
@@ -302,7 +310,20 @@ def recovery_needs_second_factor(details: object) -> str:
 
 
 # Refusals the user can act on; keyed by the server's machine-readable code.
+#: For a reader whose own identity was reported: nothing else helps before a new one.
+OWN_IDENTITY_REPORTED = (
+    "your vault identity was reported compromised and has to be reset first; "
+    "`servonaut vault status` says what to do before that"
+)
+OWN_IDENTITY_REPLACED = (
+    "the service lists your vault identity as replaced by a newer one, so nothing is sealed to it; "
+    "`servonaut vault status` says which identity is current"
+)
+
 _ACTIONABLE_CODES = {
+    "vault_format_downgrade": (
+        "nothing was saved: this vault uses the new format and the request did not. Update Servonaut and try again"
+    ),
     "revision_conflict": "this item changed since it was read; reload and try again",
     "concurrent_change": "another change got in the way, so nothing was changed; try again",
     "identity_unconfirmed": (
@@ -367,9 +388,21 @@ _RECOVERY_KEY_STAYS = (
     "review it again and confirm that you give up the recovery key"
 )
 # For a recovery that cannot work yet: nothing about removing anything.
+NEWER_KEY_OLDER_VAULT = (
+    "this is a recovery key of the newer format, and the vault is shown as one of the older format. A vault never "
+    "goes back to the older format, so nothing was done with it"
+)
 PERSONAL_RECOVERY_KEY_NOT_YET = (
     "Servonaut cannot yet open a personal vault with its recovery key after an identity reset. "
     "Keep the vault if you want to wait until it can."
+)
+RECOVERY_KEYS_NOT_CHECKABLE = (
+    "after your identity reset, this version of Servonaut cannot check or use the recovery keys of this vault. "
+    "A later version may be able to. If you want to wait for it, keep the vault."
+)
+NEWER_VAULT_ONLY = (
+    "this account has used the new vault format on this computer, so a new personal vault is only made in it, and "
+    "it cannot be made that way just now. Try again later"
 )
 PERSONAL_HAS_NO_RECOVERY_KEY = "This vault has no recovery key in use, so there is nothing to recover it with."
 _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
@@ -386,10 +419,7 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     "no_identity": _ACTIONABLE_CODES["no_identity"],
     "identity_unconfirmed": _ACTIONABLE_CODES["identity_unconfirmed"],
     "concurrent_change": "the vault was changed at the same moment; try again",
-    "identity_compromised": (
-        "your vault identity was reported compromised and has to be reset first; "
-        "`servonaut vault status` says what to do before that"
-    ),
+    "identity_compromised": OWN_IDENTITY_REPORTED,
     "identity_not_ready": _ACTIONABLE_CODES["no_identity"],
     "reset_pending": "a reset of your vault identity is waiting; finish or cancel the reset first",
     "mfa_required": "this needs a recent second factor; run `servonaut login --force`, then repeat",
@@ -412,6 +442,9 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
         f"the vault's data does not fit together; if this stays so, contact support at {CONTACT_URL}"
     ),
     "name_mismatch": "what you typed does not match",
+    "vault_key_held": (
+        "your vault identity holds this vault's key, but this version of Servonaut cannot use it. Update Servonaut"
+    ),
     "unreadable_answer": "the service's answer about this vault could not be read; try again, or update Servonaut",
     "could_not_check": "the vault could not be checked ({reason}); try again",
     "recovered_key_exists": (
@@ -427,6 +460,8 @@ _START_OVER_REFUSALS = {code: _NOTHING_REMOVED + text for code, text in {
     ),
     "refused": "the Servonaut service refused ({reason})",
 }.items()}
+# A whole sentence of its own, for when more than an update is needed: trying again does not help here.
+_NEEDS_LIBRARY = "nothing was removed. {reason}"
 _START_OVER_REFUSALS["vault_gone"] = "this vault no longer exists; nothing was changed on this computer"
 _START_OVER_REFUSALS["outcome_pending"] = (
     "the Servonaut service did not answer. Your vault is still there right now, but the request may still "
@@ -462,12 +497,96 @@ _DISABLED_FEATURES = {
     "ssh_ca": SSH_CA_SWITCHED_OFF.rstrip("."),
 }
 
+# A 426 about the vault format, by ``details.reason``: the sentence where an update
+# helps, and the one for an installation that lacks the post-quantum algorithms.
+_NO_POST_QUANTUM = (
+    "this installation of Servonaut can't use the encryption the new vault format needs, because its "
+    "encryption library is too old or was built without it"
+)
+_FORMAT_REASONS = {
+    "vault_format_2": (
+        "this vault uses the new vault format, which this version of Servonaut cannot open; update Servonaut",
+        f"this vault uses the new vault format, and {_NO_POST_QUANTUM}",
+    ),
+    "header_required": (
+        "this needs the new vault format, which this version of Servonaut cannot do; update Servonaut",
+        f"this needs the new vault format, and {_NO_POST_QUANTUM}",
+    ),
+    "approver_outdated": (
+        "the computer that approves cannot use the new vault format; update Servonaut there, "
+        "or add the new computer with your recovery key",
+        f"this computer cannot approve: {_NO_POST_QUANTUM}; approve on another computer, "
+        "or add the new computer with your recovery key",
+    ),
+    "new_device_outdated": (
+        "the new computer cannot use the new vault format; update Servonaut on it",
+        f"the new computer cannot use the new vault format, and {_NO_POST_QUANTUM}",
+    ),
+}
+
+
+def vault_format_message(reason: str, *, missing_library: bool, minimum_version: str = "") -> str:
+    """The sentence for a 426 about the vault format; an unknown reason reads as ``vault_format_2``."""
+    update, missing = _FORMAT_REASONS.get(reason, _FORMAT_REASONS["vault_format_2"])
+    if missing_library:
+        return missing
+    # A minimum this app already meets would only say that the update changes nothing.
+    if minimum_version and compare_versions(minimum_version, get_client_identity().version) != 1:
+        minimum_version = ""
+    return f"{update} (version {minimum_version} or newer)" if minimum_version else update
+
+
 # ``entitlement_required`` names the missing plan feature in ``details.feature``.
 _PLAN_FEATURES = {
     "personal_vault": "a personal vault",
     "team_vault": "a team vault",
     "ssh_ca": "SSH certificates",
 }
+
+
+# One damaged answer must not cost a good item: deleting is never the first step.
+_TRY_AGAIN_FIRST = (
+    "Try again; only if it stays, delete it and store the value again, or ask the vault's owner"
+)
+# Why an item is not used.  Each says what to do; none holds anything of the item.
+_ITEM_REFUSALS = {
+    "older_format": (
+        "it is in the older format although this vault was changed to the new one. Do not use it. "
+        + _TRY_AGAIN_FIRST
+    ),
+    "newer_item": (
+        "it is in the new format but the service shows its vault in the older one. Do not change this vault; "
+        "update Servonaut and tell the vault's owner"
+    ),
+    "older_revision": (
+        "the service shows an older copy than this computer has already read. Do not use it; try again, and "
+        "if it stays, tell the vault's owner"
+    ),
+    "other_content": (
+        "its content or author differs from what this computer read under the same revision. Do not use it; "
+        "tell the vault's owner"
+    ),
+    "key_version": (
+        "it is still under an earlier vault key. Ask an owner or admin of the vault to store it again"
+    ),
+    "no_key": "the service sent no key for it. " + _TRY_AGAIN_FIRST,
+    "unreadable": "it cannot be opened with the key of this vault. " + _TRY_AGAIN_FIRST,
+    "untrusted": (
+        "nobody who may save items in this vault signed it. Ask an owner or admin of the vault to check it "
+        "and store it again"
+    ),
+}
+_NO_ACCESS_TO_WRITE = (
+    "nothing was saved: you have no access under the current vault key. Ask an owner or admin of this vault to "
+    "run `servonaut vault grants process`"
+)
+
+
+def item_refusal(item_id: str, code: str) -> str:
+    """The sentence for an item that is not used, or for a write without access."""
+    if code == "no_access":
+        return _NO_ACCESS_TO_WRITE
+    return f"vault item {terminal_safe(item_id)} was not used: {_ITEM_REFUSALS[code]}."
 
 
 def is_feature_disabled(exc: BaseException, feature: str) -> bool:
@@ -531,27 +650,6 @@ def _class_reason(exc: BaseException) -> str | None:
     return None
 
 
-_FORMAT_REASONS = {
-    "vault_format_2":
-        "this vault uses the new vault format, which this version of Servonaut cannot open; update Servonaut",
-    "header_required":
-        "this needs the new vault format, which this version of Servonaut cannot do; update Servonaut",
-    "approver_outdated":
-        "the computer that approves cannot use the new vault format; update Servonaut there, "
-        "or add the new computer with your recovery key",
-    "new_device_outdated": "the new computer cannot use the new vault format; update Servonaut on it",
-}
-
-
-def vault_format_message(reason: str, *, minimum_version: str = "") -> str:
-    """The sentence for a 426 about the vault format; an unknown reason reads as ``vault_format_2``."""
-    update = _FORMAT_REASONS.get(reason, _FORMAT_REASONS["vault_format_2"])
-    # A minimum this app already meets would only say that the update changes nothing.
-    if minimum_version and compare_versions(minimum_version, get_client_identity().version) != 1:
-        minimum_version = ""
-    return f"{update} (version {minimum_version} or newer)" if minimum_version else update
-
-
 class DeviceReportError(VaultUserError):
     """A device could not be reported; the text says whether it is still trusted.
 
@@ -577,6 +675,59 @@ class DeviceReportError(VaultUserError):
                 f"then run {again} again."
             )
         super().__init__(text)
+
+
+def refusal_code(exc: BaseException) -> str | None:
+    """The code of the first refusal of vault data behind *exc*, through intentional wrappers."""
+    from .chain import VaultRefused  # imported here: chain imports this module
+
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        if isinstance(current, VaultRefused):
+            return current.code
+        seen.add(id(current))
+        current = current.__cause__
+    return None
+
+
+#: After a change of the vault key nobody knows the outcome of.
+IF_KEY_NOT_CHANGED = "If the vault key was not changed, run `servonaut vault rotate --vault {vault}`."
+KEY_CHANGED = "The vault key was changed."
+
+
+def done_before(exc: BaseException) -> tuple[str, ...]:
+    """What the same run did to the vault before it stopped: it stands, and has to be said too."""
+    return tuple(getattr(exc, "done_before", ()))
+
+
+def add_done_before(exc: BaseException, said: Iterable[str]) -> None:
+    """Note on *exc*, whatever kind it is, what was done earlier than all it says already."""
+    exc.done_before = (*said, *done_before(exc))  # type: ignore[attr-defined]
+
+
+def note_key_change(exc: BaseException, how_far: KeyChange) -> None:
+    """Note on *exc* how far the change of the vault key was when it stopped the run."""
+    exc.key_change = how_far  # type: ignore[attr-defined]
+
+
+def key_change_of(exc: BaseException) -> KeyChange:
+    """How far the change of the vault key was when *exc*, or what is behind it, stopped the run."""
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        if (how_far := getattr(current, "key_change", None)) is not None:
+            return how_far
+        seen.add(id(current))
+        current = current.__cause__
+    return KeyChange.NOT_SENT
+
+
+def say_key_changed(exc: BaseException, said: Iterable[str]) -> None:
+    """Note on *exc* that the vault key was changed, in the words of *said*."""
+    note_key_change(exc, KeyChange.MADE)
+    exc.done_before = (  # type: ignore[attr-defined]
+        *said, *(note for note in done_before(exc) if note != KEY_CHANGED))
 
 
 def vault_failure_reason(exc: BaseException) -> str:
@@ -682,3 +833,26 @@ def _failure_reason(exc: BaseException) -> str:
         # Written on this computer; it quotes what was typed.
         return str(exc).rstrip(".")
     return _class_reason(exc) or type(exc).__name__
+
+
+# --- Adding this computer ----------------------------------------------------
+
+COMPUTER_NOT_ADDED = (
+    "this computer was not added: the service no longer has it. Choose Add device to try again, "
+    "or use the recovery key"
+)
+
+
+def without_retry_advice(reason: str) -> str:
+    """*reason* for a sentence that says itself how to add this computer again."""
+    if reason == COMPUTER_NOT_ADDED:
+        return reason.split(": ", 1)[1].split(". ", 1)[0]
+    if reason in _INACTIVE_DEVICE_REASONS.values():
+        return reason.split("; ", 1)[0]
+    return reason
+
+
+_KEYS_SAVED = "this computer's keys are saved, but the service has not confirmed the computer yet; "
+NOT_CONFIRMED_YET = _KEYS_SAVED + "Servonaut asks again at its next start, so start it again soon"
+NOT_CONFIRMED_SIGN_IN = _KEYS_SAVED + "sign in again, then restart Servonaut"
+NOT_CONFIRMED_UPDATE = _KEYS_SAVED + "update the app, then restart it"

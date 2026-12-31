@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
+from e2e.harness.processes import check_child_switch
+
 QUIT_KEYS = b"\x11"  # Ctrl+Q
 DEFAULT_SIZE = (160, 50)
 _ESCAPES = re.compile(
@@ -108,6 +110,7 @@ def run_in_terminal(
 def _start_on_pty(
     argv: Sequence[str], *, env: Mapping[str, str], cwd: Path, size: tuple[int, int],
 ) -> tuple[subprocess.Popen, int]:
+    check_child_switch(argv)
     master, slave = os.openpty()
     columns, rows = size
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))

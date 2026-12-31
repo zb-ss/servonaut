@@ -18,6 +18,7 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.screens._demo_resolve import display_text
 from servonaut.screens._vault_blocked import unopenable_sentence
+from servonaut.screens._vault_command_words import newer_on
 from servonaut.widgets.action_button import action_label
 from servonaut.widgets.dialogs import (
     DIALOG_VERTICAL_BREAKPOINTS,
@@ -192,7 +193,7 @@ class VaultPublicKeyPickerModal(CloseWhenShownMixin, ButtonKeysMixin, ModalScree
             self._vaults = list(await svc.vault_choices())
         except Exception as exc:
             logger.info("Failed to load vaults for public key picker: %s", exc)
-            self._set_status(unopenable_sentence(exc) or tr(
+            self._set_status(unopenable_sentence(exc, newer=newer_on(self.app)) or tr(
                 "[$text-error]Could not read vaults: {reason}[/$text-error]", reason=self._safe_error(exc)))
             return
         vault_sel = self.query_one("#vault_pubkey_vault", Select)

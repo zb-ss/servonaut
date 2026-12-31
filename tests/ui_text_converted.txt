@@ -31,6 +31,13 @@ screens/_ssh_key_sources.py
 screens/_team_share.py
 screens/_vault_bind.py
 screens/_vault_blocked.py
+screens/_vault_devices_part.py
+screens/_vault_key_change_part.py
+screens/_vault_questions.py
+screens/_vault_recover_part.py
+screens/_vault_recovery_keys_part.py
+screens/_vault_status_part.py
+screens/_vault_upgrade_part.py
 screens/agent_activity.py
 screens/ai_analysis.py
 screens/ai_conversations_screen.py
@@ -183,9 +190,13 @@ screens/text_editor_modal.py
 screens/theme_name_prompt.py
 screens/tool_confirm_modal.py
 screens/vault.py
+screens/vault_add_computer.py
 screens/vault_auto_bind.py
 screens/vault_import_modal.py
+screens/vault_key_change.py
+screens/vault_recovery_keys.py
 screens/vault_rename_key_modal.py
+screens/vault_upgrade.py
 screens/voice_model_cleanup_modal.py
 styles/readability.py
 styles/theme_files.py

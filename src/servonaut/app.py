@@ -28,6 +28,7 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.runtime import DistributionKind, RuntimeLayout, detect_runtime
 from servonaut.providers.descriptors import registered
 from servonaut.services.plan_labels import PRICING_URL
+from servonaut.services.vault.safety_numbers import numbers_masked
 from servonaut.services.apt_runtime import (
     APT_RESTART_EXIT_CODE, AptBuildIdentity, AptChange, AptRuntimeMonitor, AptUpgradeState,
     apt_runtime_poll_seconds,
@@ -58,6 +59,7 @@ from servonaut.utils.label_width_guard import install as install_label_width_gua
 from servonaut.utils.markup import is_web_url
 from servonaut.utils.markup_backstop import install as install_markup_backstop
 from servonaut.utils.terminal_output import install as install_terminal_output_filter
+from servonaut.utils.vault_demo import learned_names
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +235,13 @@ _SIGN_IN_NOTICE_DEDUP_SECONDS = 60
 def _shown_recently(shown_at: Optional[float]) -> bool:
     """Whether a notice shown at monotonic time *shown_at* was shown just now."""
     return shown_at is not None and time.monotonic() - shown_at < _SIGN_IN_NOTICE_DEDUP_SECONDS
+
+
+def _stop_vault_reset_wait(app: object) -> None:
+    """End the wait for an identity reset's e-mail: the sign-in or its service is going."""
+    from servonaut.screens import _vault_reset_wait
+
+    _vault_reset_wait.stop(app)
 
 
 class ServonautApp(NoticeStartApp):
@@ -498,7 +507,11 @@ class ServonautApp(NoticeStartApp):
         if not text or not self.demo_mode or self.redaction_service is None:
             return text
         known = self._demo_known_identifiers()
-        return self.redaction_service.scrub_stream(known.replace_known(text))
+        text = numbers_masked(known.replace_known(text), tr("(hidden)"))
+        swap_ids = getattr(self.redaction_service, "redact_known_ids", None)
+        if swap_ids is not None:  # the vault's identifiers, not every hex string
+            text = swap_ids(text)
+        return self.redaction_service.scrub_stream(text)
 
     def _demo_known_identifiers(self):
         """Replacer for the fleet's real names, hosts and ids (demo mode).
@@ -565,6 +578,7 @@ class ServonautApp(NoticeStartApp):
         if self.demo_mode:
             from servonaut.services.redaction_service import RedactionService
             self.redaction_service = RedactionService()
+            learned_names(self)
             self._register_demo_account_labels()
         # Keeps the real records aside and redacts what is listed in demo mode.
         self.replace_instances(None, fleet)
@@ -1470,6 +1484,7 @@ class ServonautApp(NoticeStartApp):
         from servonaut.screens._team_share import clear_cached_teams
 
         self._sign_in_ended_notice_at = time.monotonic()
+        _stop_vault_reset_wait(self)
         self.vault_update_required = False
         self.vault_available = False
         if getattr(self, "vault_command_service", None) is not None:
@@ -1502,6 +1517,7 @@ class ServonautApp(NoticeStartApp):
             self.run_worker(relay.stop(),
                             name="relay_logout_stop", exclusive=True)
         if getattr(self, "vault_command_service", None) is not None:
+            _stop_vault_reset_wait(self)
             self.workers.cancel_group(self, "vault_background")
             self.vault_command_service.has_existing_identity = False
         from servonaut.screens._team_share import clear_cached_teams
@@ -1692,6 +1708,19 @@ class ServonautApp(NoticeStartApp):
                 title=tr("Vault"), severity="warning", timeout=10, markup=False,
             )
 
+    async def _check_own_vault_keys(self, service) -> None:
+        """Say so when the service shows other keys for us than this computer makes."""
+        from servonaut.services.vault.background import check_own_keys
+        from servonaut.services.vault.errors import vault_failure_reason
+
+        result = await check_own_keys(service)
+        alarm = getattr(result, "alarm", None)
+        if isinstance(alarm, Exception):
+            self.notify(
+                vault_failure_reason(alarm), title=tr("Vault"),
+                severity="error", timeout=30, markup=False,
+            )
+
     async def _run_vault_background(self) -> None:
         """Discover native Vault support and process verified grant hints."""
         from httpx import TransportError
@@ -1715,6 +1744,8 @@ class ServonautApp(NoticeStartApp):
             # signed-in startup.
             if not service.unlock_existing_identity():
                 return
+            # Beside the poll, so a slow answer about our keys delays nothing.
+            self.run_worker(self._check_own_vault_keys(service), group="vault_own_keys", exit_on_error=False)
             await poll_vault(service, discovered=True, on_results=self._announce_vault_grants)
         except ClientUpdateRequiredError as exc:
             self.vault_update_required = True
@@ -1815,6 +1846,7 @@ class ServonautApp(NoticeStartApp):
         from servonaut.services.vault import platform_support
         from servonaut.services.vault.command_service import VaultCommandService
 
+        _stop_vault_reset_wait(self)
         if self.vault_command_service is not None:
             self.vault_command_service.close()
         if platform_support.vault_unsupported():
@@ -3697,6 +3729,7 @@ class ServonautApp(NoticeStartApp):
 
             if self.redaction_service is None:
                 self.redaction_service = RedactionService()
+            learned_names(self)  # the names the vault screens have read
             self._register_demo_account_labels()
             # The list is real while demo mode is off: it is the copy to map
             # stand-ins back to, whatever changed it since the last snapshot.
@@ -4239,8 +4272,8 @@ class ServonautApp(NoticeStartApp):
     async def action_quit(self) -> None:
         if self._refuse_navigation():
             return
-        if self._transfers_active() and not getattr(self, "_quit_confirmed", False):
-            self._ask_quit_with_transfers()
+        if (self._transfers_active() or self._reset_waits()) and not getattr(self, "_quit_confirmed", False):
+            self._ask_before_quit()
             return
         requested_exit = getattr(self, "_macos_update_quit_code", None)
         if requested_exit is None:
@@ -4248,19 +4281,38 @@ class ServonautApp(NoticeStartApp):
         else:
             self.exit(return_code=requested_exit)
 
-    def _ask_quit_with_transfers(self) -> None:
+    def _reset_waits(self) -> bool:
+        """Whether an identity reset waits for its e-mail; quitting drops its keys."""
+        from servonaut.screens import _vault_reset_wait
+
+        return _vault_reset_wait.running(self)
+
+    def _ask_before_quit(self) -> None:
         from servonaut.screens.confirm_action import ConfirmActionScreen
         from servonaut.widgets.transfer_queue_panel import queued_text
 
         if isinstance(self.screen, ConfirmActionScreen):
             return
-        summary = self.transfer_manager.summary()
-        unfinished = [
-            text for count, text in (
-                (summary.running, trn("{count} running", "{count} running", count=summary.running)),
-                (summary.queued, queued_text(summary)),
-            ) if count
-        ]
+        unfinished: list[str] = []
+        if self._transfers_active():
+            summary = self.transfer_manager.summary()
+            unfinished = [
+                text for count, text in (
+                    (summary.running, trn("{count} running", "{count} running", count=summary.running)),
+                    (summary.queued, queued_text(summary)),
+                ) if count
+            ]
+        said, consequences, title = [], [], tr("Quit while a reset waits")
+        if unfinished:
+            title = tr("Quit with unfinished transfers")
+            said.append(tr(
+                "Transfers are not finished: {transfers}. Quit and stop them?", transfers=" · ".join(unfinished)))
+            consequences.append(tr("Stop every running and queued transfer"))
+        if self._reset_waits():
+            said.append(tr(
+                "A vault identity reset waits for its e-mail. If you quit, confirm it anyway, then choose Recover "
+                "and enter your new recovery key."))
+            consequences.append(tr("Drop the keys of your new vault identity held here"))
 
         async def _answer(confirmed: Optional[bool]) -> None:
             if not confirmed:
@@ -4273,12 +4325,9 @@ class ServonautApp(NoticeStartApp):
 
         self.push_screen(
             ConfirmActionScreen(
-                title=tr("Quit with unfinished transfers"),
-                description=tr(
-                    "Transfers are not finished: {transfers}. Quit and stop them?",
-                    transfers=" · ".join(unfinished),
-                ),
-                consequences=[tr("Stop every running and queued transfer")],
+                title=title,
+                description="\n\n".join(said),
+                consequences=consequences,
                 confirm_text="quit",  # not-ui: typed to confirm
                 action_label=tr("Quit"),
                 severity="warning",

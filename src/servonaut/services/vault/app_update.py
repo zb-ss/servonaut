@@ -8,22 +8,60 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Optional
 
+from servonaut.services import format2_switch
 from servonaut.services.api_client import VaultFormatRequiredError
 
-from .errors import VaultAppUpdateNeeded
+from .chain import FORMAT_ONE, FORMAT_TWO
+from .errors import VaultAppUpdateNeeded, vault_format_message
 
 #: The onboarding step code of such a vault.
 NEEDS_UPDATE = "needs_update"
-# The only vault format this version opens.
-_FORMAT_OPENED = 1
 
 
-def needs_app_update(vault: Mapping[str, Any]) -> bool:
-    """Whether the service names a newer format for *vault*, or asks for an update in place of a grant."""
+def _format_opened(switch: format2_switch.Format2Switch) -> int:
+    """The newest vault format this app opens here: the switch, and then the library."""
+    return FORMAT_TWO if switch.ready and switch.usable() else FORMAT_ONE
+
+
+def is_reduced(vault: Mapping[str, Any]) -> bool:
+    """Whether the service handed this vault on reduced, to an app that cannot read it."""
     grant = vault.get("my_grant")
-    if isinstance(grant, Mapping) and grant.get("update_required") not in (None, False):
+    asks = isinstance(grant, Mapping) and grant.get("update_required") not in (None, False)
+    return asks or (type(vault.get("format")) is int and vault["format"] > FORMAT_ONE)
+
+
+def needs_app_update(vault: Mapping[str, Any], switch: Optional[format2_switch.Format2Switch] = None) -> bool:
+    """Whether the format the service names for *vault* is above what this app opens here.
+
+    With or without a grant of the caller's: someone who has no access yet could
+    not use it either. An app that reads the newer format treats a request to
+    update in its place as the service's fault, not as a reason to update.
+    *switch* is the caller's client's, where it has one.
+    """
+    switch = switch or format2_switch.release_switch()
+    opened = _format_opened(switch)
+    if type(vault.get("format")) is int and vault["format"] > opened:
         return True
-    return type(vault.get("format")) is int and vault["format"] > _FORMAT_OPENED
+    return not switch.ready and is_reduced(vault)
+
+
+def asks_wrongly(vault: Mapping[str, Any], switch: Optional[format2_switch.Format2Switch] = None) -> bool:
+    """Whether the service asks an app that reads the newer format to update: its fault, not ours.
+
+    A vault of a format above that one is rightly asked about.
+    """
+    switch = switch or format2_switch.release_switch()
+    grant = vault.get("my_grant")
+    if _format_opened(switch) != FORMAT_TWO or not isinstance(grant, Mapping):
+        return False
+    later = type(vault.get("format")) is int and vault["format"] > FORMAT_TWO
+    return not later and grant.get("update_required") not in (None, False)
+
+
+def client_switch(client: Any) -> Optional[format2_switch.Format2Switch]:
+    """The switch of a vault client, so that what is said agrees with what it reads."""
+    switch = getattr(client, "_switch", None)
+    return switch if isinstance(switch, format2_switch.Format2Switch) else None
 
 
 def vault_called(vault: Mapping[str, Any], name: str) -> str:
@@ -33,6 +71,8 @@ def vault_called(vault: Mapping[str, Any], name: str) -> str:
 
 def update_needed_message(name: str) -> str:
     """The sentence for such a vault; *name* is how the caller calls it, already safe to show."""
+    if format2_switch.release_switch().ready:  # it reads the format; the installation cannot
+        return vault_format_message("vault_format_2", missing_library=True)
     return f"{name} uses the new vault format. Update Servonaut on this computer to open it."
 
 

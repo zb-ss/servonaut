@@ -27,12 +27,13 @@ from e2e.harness.interactive import InteractiveCli
 from e2e.harness.terminal import _PlainText, _read_until, _start_on_pty
 from e2e.journeys.vault.test_identity_approval import MEMBER_ID, OWNER_ID, _json, start_team
 from e2e.journeys.vault.test_ssh_key_rotation import _bound_shared_key, server_1
+from tests.format2_position import SWITCHED_ON
 
 pytestmark = [pytest.mark.e2e_pr]
 
 _KEY = re.compile(r"SV(?:RK|TR)\d-(?:[A-Z0-9]+-)+[A-Z0-9]+")
 _GROUP = re.compile(r"Re-enter recovery group (\d+): ")
-_PROMPTS = re.compile(r"\[y/N\] |Re-enter recovery group \d+: |recovery key: ")
+_PROMPTS = re.compile(r"\[y/N\] |Re-enter recovery group \d+: |recovery key \(starts with [A-Z0-9-]+\): ")
 
 
 # A key fingerprint is meant to be read; anything else this long is encoded data.
@@ -132,6 +133,8 @@ def _public_line() -> str:
 @pytest.mark.asyncio
 async def test_vault_words_of_one_owner(journey, fake_cloud, cli, servonaut_cmd):
     words = Words(journey, cli, servonaut_cmd)
+    if SWITCHED_ON:
+        fake_cloud.vault.set_format2()
     cast = await start_team(
         journey, fake_cloud, cli, servonaut_cmd, invited={MEMBER_ID: ("member@example.com", "member")},
     )
@@ -192,7 +195,7 @@ async def test_vault_words_of_one_owner(journey, fake_cloud, cli, servonaut_cmd)
     devices = [row["device_id"] for row in _device_rows(_json(cli(owner, "vault", "devices", "list", "--json")))
                if not row.get("is_current") and row.get("name") == "second-device"]
     words.run("devices revoke", owner, "vault", "devices", "revoke", devices[0], "--reason", "retired", "--yes")
-    words.run("devices revoke (json)", owner, "vault", "devices", "revoke", devices[1], "--reason", "lost",
+    words.run("devices revoke (json)", owner, "vault", "devices", "revoke", devices[1], "--reason", "retired",
               "--yes", "--json")
 
     member = cast.sign_in("m", MEMBER_ID)
@@ -254,6 +257,20 @@ def test_vault_words_of_a_bound_server(journey, fake_cloud, cli, servonaut_cmd, 
     words.run("exposures rotate-ssh", owner, *rotate)
     fake_cloud.vault.open_exposure(vault_id, item_id, public_fingerprint=world["old_fingerprint"])
     words.run("exposures rotate-ssh (json)", owner, *rotate, "--json")
+    assert not words.records, "output holds records: " + "; ".join(words.records)
+
+
+@pytest.mark.asyncio
+async def test_vault_words_of_a_lost_device(journey, fake_cloud, cli, servonaut_cmd):
+    """Apart from the rest: a lost device marks its identity as compromised, which stops much else."""
+    if SWITCHED_ON:
+        fake_cloud.vault.set_format2()
+    cast = await start_team(journey, fake_cloud, cli, servonaut_cmd, invited={})
+    words = Words(journey, cli, servonaut_cmd)
+    _add_device(words, "devices add", cast.owner, cast.home("s", signed_in=True), ())
+    (lost,) = [row["device_id"] for row in _device_rows(_json(cli(cast.owner, "vault", "devices", "list", "--json")))
+               if not row.get("is_current") and row.get("name") == "second-device"]
+    words.run("devices revoke lost", cast.owner, "vault", "devices", "revoke", lost, "--reason", "lost", "--yes")
     assert not words.records, "output holds records: " + "; ".join(words.records)
 
 

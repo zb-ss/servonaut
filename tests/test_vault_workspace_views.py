@@ -85,11 +85,11 @@ class _Service:
              "status": "pending", "identity": {"fingerprint": "SHA256:member"}},
         ]}
 
-    async def process_grants(self, *, vault_id, approval):
+    async def process_grants(self, *, vault_id, approval, key_change=None):
         self.calls.append(f"process_grants:{vault_id}")
         return []
 
-    async def rotate(self, *, vault_id):
+    async def rotate(self, *, vault_id, ask=None, recovery_key=None):
         self.calls.append(f"rotate:{vault_id}")
         return {}
 
@@ -430,7 +430,9 @@ async def test_destructive_actions_use_the_error_role_in_a_separate_group() -> N
     async with app.run_test(size=(160, 50)):
         screen = await _ready(app)
         group = screen.query_one("#vault_danger_group")
-        for button_id in _DANGER_BUTTONS:
+        # The upgrade of the newer vault format is composed with them, hidden while it is not offered.
+        dangerous = (*_DANGER_BUTTONS, "vault_upgrade")
+        for button_id in dangerous:
             button = screen.query_one(f"#{button_id}", ActionButton)
             assert button.variant == "error" and group in button.ancestors, button_id
         delete = screen.query_one("#vault_delete_key", ActionButton)
@@ -438,7 +440,7 @@ async def test_destructive_actions_use_the_error_role_in_a_separate_group() -> N
         assert screen.query_one("#vault_rotate_exposure", ActionButton).variant == "warning"
         assert screen.query_one("#vault_cancel_wait", ActionButton).variant == "error"
         for button in screen.query(ActionButton):
-            if button.id not in _DANGER_BUTTONS:
+            if button.id not in dangerous:
                 assert group not in button.ancestors, button.id
 
 
@@ -480,6 +482,8 @@ async def test_no_action_or_view_is_clipped_at_any_width(size) -> None:
         screen = await _ready(app)
         views = screen.query_one("#vault_views")
         for button in views.query(ActionButton):
+            if button.has_class("vault-newer") and not button.display:
+                continue  # a view of the newer vault format, while it is not offered
             assert button.region.width > 0 and views.region.contains_region(button.region), button.id
             assert_button_label_painted(app, button)
         for button in screen.query("#vault_actions ActionButton"):

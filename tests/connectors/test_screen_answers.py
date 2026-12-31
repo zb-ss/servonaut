@@ -114,14 +114,18 @@ async def test_nothing_is_asked_about_a_connector_that_left_the_list(world, then
 
 
 @pytest.mark.asyncio
-async def test_a_choice_from_the_details_is_asked_about_that_connector_only(world):
+async def test_a_choice_from_the_details_is_asked_about_that_connector_only(world, monkeypatch):
     _install(world)
     app = _Host()
     async with app.run_test(size=(160, 50), notifications=True) as pilot:
         screen = await _ready(app, pilot)
         await pilot.press("enter")
         await _on(app, ConnectorDetailsScreen)
-        screen._overview = replace(screen._overview, entries=())  # it left meanwhile
+        # It left meanwhile: every read from now on says so, and none from before is still under way.
+        read = ConnectorMarket.overview
+        monkeypatch.setattr(ConnectorMarket, "overview", lambda self: replace(read(self), entries=()))
+        await wait_until(lambda: screen._fetch.is_finished)
+        screen._overview = replace(screen._overview, entries=())
         app.screen.query_one("#connectors_details_remove", Button).press()
         await wait_until(lambda: "This connector is not in the list any more." in _said(app))
         assert not isinstance(app.screen, ConfirmActionScreen)

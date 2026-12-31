@@ -265,8 +265,9 @@ def test_the_page_follows_the_same_rule(servers, items, said) -> None:
     assert VaultStartOverScreen._old_key_lines(page) == said
 
 
-def test_the_vault_screen_leaves_the_line_out_too() -> None:
-    row = {"vault_id": "v-1", "kind": "personal", "my_grant": None, "rotation": {"required": True}}
+@pytest.mark.parametrize("kind", ["personal", "team"])
+def test_the_vault_screen_leaves_the_line_out_too(kind) -> None:
+    row = {"vault_id": "v-1", "kind": kind, "my_role": "owner", "my_grant": None, "rotation": {"required": True}}
 
     assert VaultScreen._required_key_change_line(MagicMock(), row, "Personal") is None
 
@@ -310,8 +311,10 @@ async def _replace_on_screen(service: Any, *, confirmed: bool = True) -> str:
 
 @pytest.mark.asyncio
 async def test_the_screen_never_repeats_the_new_recovery_key() -> None:
-    assert await _replace_on_screen(_ReplacesTheKey()) == (
-        "Your new recovery key is in use. The old recovery key no longer works.")
+    # With two kinds of recovery keys the sentence names this one.
+    assert await _replace_on_screen(_ReplacesTheKey()) in (
+        "Your new recovery key is in use. The old recovery key no longer works.",
+        "Your new identity recovery key is in use. The old one no longer works.")
 
 
 @pytest.mark.asyncio

@@ -27,6 +27,7 @@ from servonaut.services.vault.errors import SSH_CA_SWITCHED_OFF
 from servonaut.styles import CSS_FILES
 from servonaut.services.vault.reset_impact import ResetImpact
 from servonaut.widgets.action_button import ActionButton
+from tests.format2_position import SWITCHED_ON
 from tests._async_bounds import wait_for_layout, wait_until
 
 def test_vault_screen_exposes_safe_metadata_actions() -> None:
@@ -273,7 +274,8 @@ async def test_narrow_vault_keeps_metadata_visible_and_scrolls_clear_actions() -
         action_scroll = screen.query_one("#vault_action_scroll", VerticalScroll)
         assert action_scroll.region.height <= 10
         assert screen.query_one("#vault_rotate_exposure", ActionButton).words == "Rotate exposed SSH key"
-        assert screen.query_one("#vault_rotate", ActionButton).words == "Rotate vault key"
+        assert screen.query_one("#vault_rotate", ActionButton).words == (
+            "Change vault key" if SWITCHED_ON else "Rotate vault key")
 
         first = screen.query_one("#vault_refresh", Button)
         last = screen.query_one("#vault_rotate", Button)
@@ -1172,7 +1174,7 @@ class _GrantsService(_OnboardingService):
         }])
         self.decisions: list[bool] = []
 
-    async def process_grants(self, *, vault_id=None, interactive=False, approval=None):
+    async def process_grants(self, *, vault_id=None, interactive=False, approval=None, key_change=None):
         assert approval is not None, "the Vault screen must ask about members who need an approval"
         entry = {"user_id": 8, "display_name": "Member Two", "email": "member@example.com",
                  "role": "member", "status": "identity_changed"}
@@ -1234,7 +1236,7 @@ class _IdentityService(_OnboardingService):
         self.blocks_vault = blocks_vault
         self.decisions: list[bool] = []
 
-    async def process_grants(self, *, vault_id=None, interactive=False, approval=None):
+    async def process_grants(self, *, vault_id=None, interactive=False, approval=None, key_change=None):
         from servonaut.services.vault.display import IdentityApprovalRequest
 
         request = IdentityApprovalRequest(
@@ -1292,7 +1294,7 @@ async def test_grants_ask_about_a_vault_identity(size, retired, title, wording, 
 
 
 @pytest.mark.asyncio
-async def test_escape_skips_a_vault_identity_and_demo_mode_keeps_its_number() -> None:
+async def test_escape_skips_a_vault_identity_and_demo_mode_hides_its_number() -> None:
     from servonaut.screens.vault import VaultMemberApprovalModal
     from servonaut.services.redaction_service import RedactionService
 
@@ -1310,7 +1312,8 @@ async def test_escape_skips_a_vault_identity_and_demo_mode_keeps_its_number() ->
         await wait_until(lambda: bool(modal.query("#vault_member_skip")))
         text = " ".join(str(widget.render()) for widget in modal.query(Static))
         assert "member@example.com" not in text
-        assert _IDENTITY_SAS in text
+        assert _IDENTITY_SAS not in text
+        assert not modal.query_one("#vault_member_approve", Button).display
         await pilot.press("escape")
         await wait_until(lambda: service.decisions == [False])
 
@@ -1437,7 +1440,8 @@ async def test_demo_mode_hides_the_waiting_members_name_and_address() -> None:
         await wait_until(lambda: bool(modal.query("#vault_member_skip")))
         text = " ".join(str(widget.render()) for widget in modal.query(Static))
         assert "member@example.com" not in text
-        assert "12345 67890 13579" in text  # the number to compare is never hidden
+        assert "12345 67890 13579" not in text  # nobody is approved from a number that can't be seen
+        assert not modal.query_one("#vault_member_approve", Button).display
         await pilot.press("escape")
         await wait_until(lambda: service.decisions == [False])
 
@@ -1648,3 +1652,27 @@ async def test_opening_vault_rechecks_the_plan_and_teams(monkeypatch) -> None:
         await wait_until(lambda: recheck.await_count == 1)
         recheck.assert_awaited_once_with(app, manual=False)
         await pilot.pause()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", [(160, 50), (100, 30)])
+@pytest.mark.parametrize("waiting", [True, False], ids=["identities wait", "nobody to approve"])
+async def test_an_unfinished_recovery_says_how_to_finish_it(size, waiting) -> None:
+    from servonaut.services.vault.team_vault_client import (
+        VaultIdentityApprovalNeeded, VaultRecoveryUnfinished,
+    )
+
+    pending = [SimpleNamespace(seen_for=None, registered_again=False, retired=False)] if waiting else []
+    failure = VaultRecoveryUnfinished("team-v", VaultIdentityApprovalNeeded("team-v", pending))
+    app = _StyledVaultHost(_ClosedVaultService(failure))
+    async with app.run_test(size=size, notifications=True) as pilot:
+        screen = app.screen
+        await wait_until(lambda: screen.query_one("#vault_table", DataTable).row_count == 1)
+        screen.action_roster()
+        finish = ("Choose Recover this vault to finish." if SWITCHED_ON
+                  else "`servonaut vault escrow recover --vault team-v`")
+        await wait_until(lambda: finish in _status_text(screen))
+
+        said = _status_text(screen)
+        assert said.startswith(_CLOSED_STATUS) is waiting
+        assert ("Process grants" in said) is waiting

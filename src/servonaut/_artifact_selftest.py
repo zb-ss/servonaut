@@ -498,6 +498,7 @@ def _run_diagnostics() -> dict[str, bool]:
     _probe_sdks()
     probe_connectors()
     _probe_crypto()
+    probe_vault_crypto()
     _probe_ca_bundle()
     _probe_keyring()
     return {"metadata": True, "sdk": True, "crypto": True, "ca": True, "keyring": True}
@@ -679,6 +680,34 @@ def _probe_crypto() -> None:
             raise ValueError
     except Exception:
         raise _SelftestFailure("diagnostic-crypto") from None
+
+
+def probe_vault_crypto() -> None:
+    """Run the newer vault format's primitives in the built program.
+
+    They load their modules on first use and depend on the OpenSSL that was
+    bundled, so only the built program can prove them.  The library check
+    compares against a known answer; the item-key wrap is the one step outside
+    it.  No network access.
+    """
+    try:
+        from servonaut.services.vault import crypto_v2, hybrid_kem
+
+        if not hybrid_kem.is_usable():
+            raise ValueError
+        place = {
+            "vault_id": "11111111-1111-4111-8111-111111111111",
+            "item_id": "11111111-1111-4111-8111-111111111111",
+            "revision": 1,
+            "key_version": 1,
+        }
+        key = bytes(range(crypto_v2.KEY_BYTES))
+        item_key = bytes(crypto_v2.ITEM_KEY_BYTES)
+        wrapped = crypto_v2.wrap_item_key(key, item_key, **place)
+        if crypto_v2.unwrap_item_key(key, wrapped, **place) != item_key:
+            raise ValueError
+    except Exception:
+        raise _SelftestFailure("diagnostic-crypto-vault") from None
 
 
 def _probe_ca_bundle() -> None:

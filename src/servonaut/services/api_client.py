@@ -7,12 +7,13 @@ import logging
 import os
 import re
 import time
-from typing import Any, AsyncIterator, Dict, Mapping, Optional, Tuple, Type, TYPE_CHECKING
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Optional, Tuple, Type, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from servonaut.services.auth_service import AuthService
     from servonaut.services.vault.identity_store import DeviceSigner
 
+from servonaut.services.format2_switch import Format2Switch, release_switch
 from servonaut.services.client_identity import (
     _header_case_insensitive,
     _sanitize_update_hints,
@@ -208,6 +209,7 @@ class VaultFormatRequiredError(APIError):
         status: int = 426,
         details: Optional[Dict[str, Any]] = None,
         response_headers: Optional[Mapping[str, str]] = None,
+        missing_library: bool = False,
     ) -> None:
         super().__init__(
             code=code, message=message, status=status, details=details, response_headers=response_headers,
@@ -215,10 +217,12 @@ class VaultFormatRequiredError(APIError):
         reason = (details or {}).get("reason")
         #: A reason this version does not know means what ``vault_format_2`` means.
         self.reason = reason if reason in VAULT_FORMAT_REASONS else VAULT_FORMAT_REASONS[0]
+        self.missing_library = missing_library
         from servonaut.services.vault.errors import vault_format_message
 
         self.message = vault_format_message(
-            self.reason, minimum_version=normalize_public_version((details or {}).get("minimum_version")),
+            self.reason, missing_library=missing_library,
+            minimum_version=normalize_public_version((details or {}).get("minimum_version")),
         )
         self.args = (self.message,)
 
@@ -367,18 +371,25 @@ def _json_or_success(response: Any) -> Any:
 class APIClient(APIClientInterface):
     """Authenticated HTTP client for the Servonaut API."""
 
-    def __init__(self, auth_service: 'AuthService') -> None:
+    def __init__(self, auth_service: 'AuthService', *, format2: Optional[Format2Switch] = None) -> None:
         self._auth = auth_service
+        #: The switch of vault format 2; tests pass one that is on.
+        self.format2 = release_switch() if format2 is None else format2
         # Optional httpx transport used by every request this client makes.
         # None (the default) means real HTTP. Demo-mode chat replay installs
         # a scripted transport here so the panel can be recorded without a
         # gateway; tests can inject a MockTransport the same way.
         self.transport: Optional[Any] = None
+        #: Awaited before a signed request; only set while a computer may owe its confirmation.
+        self.before_signed: Optional[Callable[[str, str, str], Awaitable[None]]] = None
+        #: Told of each accepted (2xx) signed request, with the same arguments.
+        self.after_signed: Optional[Callable[[str, str, str], None]] = None
 
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self, path: str = "") -> Dict[str, str]:
         headers: Dict[str, str] = {
             "Content-Type": "application/json",
             **client_request_headers(),
+            **self.format2.headers(path),
         }
         token = self._auth.access_token
         if token:
@@ -463,6 +474,7 @@ class APIClient(APIClientInterface):
             return VaultFormatRequiredError(
                 code="client_update_required", message=message, status=status, details=details,
                 response_headers=headers_dict,
+                missing_library=self.format2.ready and not self.format2.usable(),
             )
         if (status == 426 or code == "client_update_required") and response_is_update_required(response):
             exc_class = ClientUpdateRequiredError
@@ -496,7 +508,7 @@ class APIClient(APIClientInterface):
             )
 
         url = f"{_api_base()}{path}"
-        headers = self._get_headers()
+        headers = self._get_headers(path)
         if accept != "application/json":
             headers["Accept"] = accept
 
@@ -512,7 +524,7 @@ class APIClient(APIClientInterface):
             # retry to avoid resending those secrets on a token refresh round-trip.
             if response.status_code == 401 and retry_on_401:
                 if await self._auth.refresh_token():
-                    headers = self._get_headers()
+                    headers = self._get_headers(path)
                     if accept != "application/json":
                         headers["Accept"] = accept
                     response = await client.request(
@@ -572,6 +584,9 @@ class APIClient(APIClientInterface):
             raise TypeError("request_signed body must be bytes")
         from servonaut.services.vault.crypto import request_message
 
+        if self.before_signed is not None:
+            await self.before_signed(method, path, device.device_id)
+
         url = f"{_api_base()}{path}"
         clock_offset = 0
         refreshed = False
@@ -583,7 +598,7 @@ class APIClient(APIClientInterface):
             while True:
                 timestamp = int(time.time() + clock_offset)
                 nonce = os.urandom(16)
-                headers = self._get_headers()
+                headers = self._get_headers(path)
                 headers.update(
                     {
                         "X-Servonaut-Device": device.device_id,
@@ -619,6 +634,8 @@ class APIClient(APIClientInterface):
                         clock_offset = int((error.details or {})["server_time"]) - int(time.time())
                         continue
                     raise error
+                if self.after_signed is not None and 200 <= response.status_code < 300:
+                    self.after_signed(method, path, device.device_id)
                 return _json_or_success(response)
 
     async def get(self, path: str, *, timeout: float = DEFAULT_TIMEOUT_SECONDS, params: Optional[Dict[str, Any]] = None, retry_on_401: bool = True, **kwargs: Any) -> Dict[str, Any]:
@@ -733,14 +750,14 @@ class APIClient(APIClientInterface):
             )
 
         url = f"{_api_base()}{path}"
-        headers = self._get_headers()
+        headers = self._get_headers(path)
 
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.get(url, headers=headers, params=params)
 
             if response.status_code == 401:
                 if await self._auth.refresh_token():
-                    headers = self._get_headers()
+                    headers = self._get_headers(path)
                     response = await client.get(url, headers=headers, params=params)
 
             if response.status_code >= 400:

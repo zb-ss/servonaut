@@ -3,19 +3,29 @@ from __future__ import annotations
 
 import io
 import argparse
+import asyncio
 import base64
 import json
+import sys
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from tests.format2_position import SWITCHED_ON
 from servonaut.services.vault.reset_impact import ResetImpact, VaultAtStake
 from servonaut.cli import vault, vault_words
+from servonaut.cli.prompting import StoppedAtQuestion
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
+from servonaut.services.vault.change_record import KeyChange
 from servonaut.services.vault.command_service import VaultCommandService
-from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.errors import VaultUserError, add_done_before, note_key_change, say_key_changed
+from servonaut.services.vault.key_change_questions import about_recovery_key
+from servonaut.services.vault.recovery_key_v2 import RecoveryKeyQuestion
+from servonaut.services.vault.team_vault_client import VaultKeyChangeUnknown, VaultRecoveryUnknown
 from servonaut.services.api_client import APIError
+from servonaut.services.vault.pins_blob import Conflict
 
 VAULT_ID = "5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 
@@ -143,7 +153,6 @@ _NOT_CONFIRMED = "The request was not confirmed as rejected: start `servonaut va
     ("not_sent", _NOT_CONFIRMED),
 ])
 def test_ctrl_c_at_the_device_safety_number_rejects_the_request(capsys, monkeypatch, outcome, said) -> None:
-    from servonaut.cli.prompting import StoppedAtQuestion
     from servonaut.services.api_client import APIError
     from servonaut.services.vault.errors import VaultDeviceRejected
     from servonaut.services.vault.identity_store import IdentityStoreError
@@ -312,6 +321,65 @@ def test_escrow_setup_requires_one_time_recovery_confirmation_and_redacts_json(m
     assert "SVTR1-ABCDE-FGHIJ" not in output
     assert "[revealed only on terminal]" in output
     Service.close.assert_called_once_with()
+
+
+def test_a_stopped_escrow_setup_says_what_was_done_before(monkeypatch, capsys) -> None:
+    stopped = VaultUserError("escrow recovery key was not confirmed")
+    add_done_before(stopped, ["The old key was removed and the vault key was changed."])
+
+    class Service:
+        close = MagicMock()
+
+        async def refuse_closed_vault(self, **_kwargs):
+            return None
+
+        async def others_can_read(self, **_kwargs):
+            return True
+
+        async def setup_escrow(self, **_kwargs):
+            raise stopped
+
+    vault.set_vault_service_factory(Service)
+    try:
+        args = _parser().parse_args(["vault", "escrow", "setup", "--vault", VAULT_ID, "--label", "offline"])
+        assert vault.handle_vault_command(args) == 1
+    finally:
+        vault.set_vault_service_factory(None)
+
+    first, second = capsys.readouterr().err.splitlines()[-2:]
+    assert first == "The old key was removed and the vault key was changed."
+    assert "escrow recovery key was not confirmed" in second
+
+
+@pytest.mark.parametrize("command, method", [
+    (["escrow", "setup", "--vault", VAULT_ID, "--label", "offline"], "setup_escrow"),
+    (["rotate", "--vault", VAULT_ID, "--yes"], "rotate"),
+], ids=["a new recovery key", "a new vault key"])
+@pytest.mark.parametrize("done", [True, False], ids=["after a removal", "before anything"])
+def test_ctrl_c_never_says_that_nothing_was_changed_after_a_removal(
+    monkeypatch, capsys, command: list[str], method: str, done: bool,
+) -> None:
+    note = "The old key was removed."
+
+    async def stopped(**_kwargs):
+        stop = StoppedAtQuestion()
+        if done:
+            add_done_before(stop, [note])
+        raise stop
+
+    service = SimpleNamespace(
+        close=MagicMock(), refuse_closed_vault=AsyncMock(return_value=None),
+        others_can_read=AsyncMock(return_value=True), **{method: stopped})
+    monkeypatch.setattr(vault, "_say_first_recipients", AsyncMock())
+    vault.set_vault_service_factory(lambda: service)
+    try:
+        assert vault.handle_vault_command(_parser().parse_args(["vault", *command])) == 130
+    finally:
+        vault.set_vault_service_factory(None)
+
+    said = capsys.readouterr().err
+    assert ("Nothing was changed" in said, said.count(note)) == (not done, int(done)), said
+    assert ("Nothing more was changed" in said) is done
 
 
 def test_setup_json_keeps_recovery_key_off_stdout(monkeypatch, capsys) -> None:
@@ -1075,7 +1143,7 @@ def test_import_normalises_a_pem_key_and_reports_an_unreadable_file(tmp_path, ca
     assert service.imported[0]["private_key"].startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----")
 
     assert _run_import(service, "--path", str(tmp_path / "missing")) == 1
-    assert "could not import missing: Could not read file." in capsys.readouterr().err
+    assert "could not import missing: Could not read file)." in capsys.readouterr().err
 
 
 def test_a_vault_name_is_resolved_once_before_the_command_runs(capsys) -> None:
@@ -1997,7 +2065,7 @@ def test_vault_status_names_start_over_only_when_the_service_can_remove_a_vault(
                "access_recovery": {"state": "locked_out"}, "capabilities": capabilities}]
     facade = SimpleNamespace(
         list_vaults=AsyncMock(return_value=vaults), can_create_personal_vault=lambda: True,
-        add_holder_names=AsyncMock(return_value=vaults),
+        add_holder_names=AsyncMock(return_value=vaults), vaults=None,
     )
 
     async def next_step(status):
@@ -2084,6 +2152,7 @@ def _real_grant_service(*, member_status: str = "identity_changed"):
     from servonaut.services.vault.grant_processor import GrantProcessor
     from servonaut.services.vault.roster_pins import RosterPins
     from servonaut.services.vault.team_vault_client import TeamVaultClient
+    from tests.services.vault.fake_state import FakeState
 
     def identity(seed: bytes, enc: bytes, identity_id: str, user_id: int) -> dict:
         sig, enc_public = crypto.public_from_seed(seed), crypto.x25519_public(enc)
@@ -2137,8 +2206,8 @@ def _real_grant_service(*, member_status: str = "identity_changed"):
     pins.observe(former)
     client = TeamVaultClient(
         None, SimpleNamespace(identity=local), pins,
-        SimpleNamespace(
-            load=lambda: {"vault_heads": {}}, record_item_revision=lambda *_: None, reported_grant_note=lambda _vault_id: None,
+        FakeState(
+            pins=lambda: pin_data, record_item_revision=lambda *_: None,
             ask_before_access=lambda _vault_id: None, confirm_access=lambda *_: None,
             record_vault_head=lambda *_: None,
         ),
@@ -2245,7 +2314,9 @@ _PENDING_MEMBER = {
 def _grants_service(decisions: list) -> SimpleNamespace:
     """A facade whose grant run asks *approval* about one member, as GrantProcessor does."""
 
-    async def process_grants(*, vault_id=None, interactive=False, approval=None):
+    async def process_grants(*, vault_id=None, interactive=False, approval=None, key_change=None):
+        # The question about a key change goes only with a run that asks, and only with the newer format.
+        assert key_change is None or (SWITCHED_ON and approval is not None)
         if approval is not None:
             decisions.append(approval(_PENDING_MEMBER, "12345 67890", True))
         else:
@@ -2436,7 +2507,9 @@ def _identity_request(*, retired: bool):
 
 
 def _identity_service(decisions: list, *, retired: bool = False, pending=None, blocked: bool = True) -> SimpleNamespace:
-    async def process_grants(*, vault_id=None, interactive=False, approval=None):
+    async def process_grants(*, vault_id=None, interactive=False, approval=None, key_change=None):
+        # The question about a key change goes only with a run that asks, and only with the newer format.
+        assert key_change is None or (SWITCHED_ON and approval is not None)
         if approval is not None:
             decisions.append(approval(_identity_request(retired=retired), "11111 22222", True))
         else:
@@ -2814,15 +2887,15 @@ def test_a_refused_reset_says_the_shown_key_is_worthless(monkeypatch, capsys):
 
 _DUE_VAULT = {
     "vault_id": "v-1", "name": "Ops", "kind": "team", "team": {"slug": "web"},
-    "rotation": {"required": True}, "counts": {},
+    "rotation": {"required": True}, "counts": {}, "my_grant": {"version": 1},
 }
 
 
-def _run_read(role, command, due_here=()):
+def _run_read(role, command, due_here=(), **changes):
     service = SimpleNamespace(
         status=AsyncMock(return_value={"fingerprint": "f"}),
         next_step=AsyncMock(return_value={"code": "ready"}),
-        list_vaults=AsyncMock(return_value=[{**_DUE_VAULT, "my_role": role}]),
+        list_vaults=AsyncMock(return_value=[{**_DUE_VAULT, "my_role": role, **changes}]),
         key_change_due_ids=lambda: list(due_here),
     )
     vault.set_vault_service_factory(lambda: service)
@@ -2844,6 +2917,16 @@ def test_a_due_key_change_is_said_with_what_this_user_can_do(capsys, command, ro
     out = capsys.readouterr().out
 
     assert 'The key of "Ops" must be changed' in out and says in out
+
+
+@pytest.mark.parametrize("command", ["status", "list"])
+@pytest.mark.parametrize("role, said", [("owner", False), ("admin", False), ("member", True)])
+def test_who_cannot_open_the_vault_is_not_told_to_change_its_key(capsys, command, role, said):
+    assert _run_read(role, command, my_grant=None) == 0
+
+    out = capsys.readouterr().out
+
+    assert ("must be changed" in out) is said and "vault rotate" not in out
 
 
 def test_a_key_that_was_taken_back_is_said_after_every_command(capsys):
@@ -2925,6 +3008,323 @@ def test_reset_advice_after_a_device_report_says_first_when_to_wait(capsys, team
     assert ("Reset your vault identity next" in err) is team_vaults_known
 
 
+def test_device_add_that_was_not_confirmed_is_not_a_success(capsys) -> None:
+    class Service:
+        close = MagicMock()
+
+        def approval_poll_delay(self, _attempt):
+            return 0.1
+
+        async def add_device(self, **_kwargs):
+            return {"identity": {"identity_id": "identity-1"}, "expires_at": "2030-01-01T00:00:00Z"}
+
+        async def poll_pending_device(self, **_kwargs):
+            return {"state": "approved", "approval": {"approval_id": "approved-1"}}
+
+        async def finish_pending_device(self, **_kwargs):
+            return {"device_id": "device-1", "confirmed": False, "next_step": "start the app again"}
+
+    vault.set_vault_service_factory(Service)
+    try:
+        assert vault.handle_vault_command(_parser().parse_args(["vault", "devices", "add", "--json"])) == 1
+    finally:
+        vault.set_vault_service_factory(None)
+
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["confirmed"] is False and "start the app again" in captured.err
+
+
+class _Adding:
+    """A facade that stops at the last step of adding a computer."""
+
+    close = MagicMock()
+    computer_keys_saved = "owed"
+    result: object = None
+
+    def approval_poll_delay(self, _attempt):
+        return 0.1
+
+    async def add_device(self, **_kwargs):
+        return {"identity": {"identity_id": "identity-1"}, "expires_at": "2030-01-01T00:00:00Z"}
+
+    async def poll_pending_device(self, **_kwargs):
+        return {"state": "approved", "approval": {"approval_id": "approved-1"}}
+
+    async def finish_pending_device(self, **_kwargs):
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return self.result
+
+
+def test_an_interrupted_adding_says_that_the_keys_are_saved(capsys) -> None:
+    class Service(_Adding):
+        result = KeyboardInterrupt()
+
+    vault.set_vault_service_factory(Service)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            vault.handle_vault_command(_parser().parse_args(["vault", "devices", "add"]))
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert "keys are saved" in capsys.readouterr().err
+
+
+def test_entries_not_taken_over_are_said_in_words(capsys) -> None:
+    class Service(_Adding):
+        result = {"device_id": "device-1", "confirmed": True, "entries_left_out": 1,
+                  "conflicts": ["the state of vault v-1: here 3:aa, handed over 2:bb"]}
+
+    vault.set_vault_service_factory(Service)
+    try:
+        assert vault.handle_vault_command(_parser().parse_args(["vault", "devices", "add"])) == 0
+    finally:
+        vault.set_vault_service_factory(None)
+
+    captured = capsys.readouterr()
+    assert "1 handed-over entry contradicts" in captured.err and "the state of vault v-1" in captured.err
+    assert "entries_left_out" not in captured.out and "conflicts" not in captured.out
+
+
+@pytest.mark.parametrize("reply, accepted", [("y\n", 1), ("n\n", 0), ("\n", 0)], ids=["yes", "no", "enter"])
+def test_a_contradicting_entry_needs_an_explicit_yes(monkeypatch, capsys, reply, accepted) -> None:
+    conflicts = [Conflict("identity", "9", "aa", "bb"), Conflict("vault", "v-1", "3:aa", "2:bb", askable=False)]
+    monkeypatch.setattr(vault.sys, "stdin", io.StringIO(reply))
+
+    assert vault._ask_about_conflicts(conflicts) == conflicts[:accepted]
+    assert "stays as it is here" in capsys.readouterr().err
+
+
+def test_an_interrupted_question_after_the_confirmation_says_the_computer_was_added(capsys) -> None:
+    class Service(_Adding):
+        computer_keys_saved = "added"
+        result = KeyboardInterrupt()
+
+    vault.set_vault_service_factory(Service)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            vault.handle_vault_command(_parser().parse_args(["vault", "devices", "add"]))
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert "This computer is now a vault device." in capsys.readouterr().err
+
+
+def _recovery_key_service(**methods: Any) -> None:
+    service = SimpleNamespace(close=MagicMock(), **methods)
+    vault.set_vault_service_factory(lambda: service)
+
+
+@pytest.mark.parametrize("keys, lines", [
+    ([], ["This vault has no vault recovery key."]),
+    ([{"id": "22222222", "label": "safe\x1b[2J", "added": "2026-01-01T00:00:00Z",
+       "opens_current_vault_key": False, "state": "removed here, but still listed"}],
+     ['22222222  "safe', "added 2026-01-01 00:00 UTC", "cannot open the current vault key", "still listed"]),
+], ids=["none", "one"])
+def test_escrow_list_says_each_key_and_its_state(capsys, keys, lines) -> None:
+    _recovery_key_service(list_recovery_keys=AsyncMock(return_value={"recovery_keys": keys}))
+    try:
+        assert vault.handle_vault_command(_parser().parse_args(["vault", "escrow", "list", "--vault", VAULT_ID])) == 0
+    finally:
+        vault.set_vault_service_factory(None)
+
+    output = capsys.readouterr().out
+    assert all(line in output for line in lines) and "\x1b" not in output
+
+
+def _removing(monkeypatch, *flags: str, others: bool = True, rotate: Any = None, terminal: bool = False) -> tuple:
+    """Run `vault escrow remove`; the exit code, the calls in order and the question."""
+    calls: list = []
+
+    async def remove(*, vault_id, key, confirm):
+        calls.append("remove")
+        return {"removed": "safe", "id": key, "vault_id": vault_id} if confirm("safe", key, others, False) else None
+
+    async def change(**_kwargs):
+        calls.append("rotate")
+        if isinstance(rotate, BaseException):
+            raise rotate
+        return {"rotated": True, "version": 2}
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal)
+    _recovery_key_service(remove_recovery_key=remove, rotate=change)
+    argv = ["vault", "escrow", "remove", "--vault", VAULT_ID, "--key", "22222222", *flags]
+    try:
+        return vault.handle_vault_command(_parser().parse_args(argv)), calls
+    finally:
+        vault.set_vault_service_factory(None)
+
+
+def test_escrow_remove_changes_the_vault_key_in_the_same_run(capsys, monkeypatch) -> None:
+    assert _removing(monkeypatch, "--yes") == (0, ["remove", "rotate"])
+
+    shown = capsys.readouterr()
+    assert 'Removed the vault recovery key "safe".' in shown.out
+    # With the label: without it the command is refused.
+    assert f'`servonaut vault escrow setup --vault {VAULT_ID} --label "Recovery key"`' in shown.err
+
+
+@pytest.mark.parametrize("others", [True, False], ids=["another_stays", "the_last"])
+def test_escrow_remove_asks_one_question_for_both(capsys, monkeypatch, others) -> None:
+    monkeypatch.setattr(sys.stdin, "readline", lambda: "n\n")
+
+    assert _removing(monkeypatch, terminal=True, others=others) == (5, ["remove"])
+
+    asked = capsys.readouterr().err
+    assert "Remove it and change the vault key now? [y/N]" in asked
+    assert ("No vault recovery key will open this vault afterwards." in asked) is not others
+
+
+def test_escrow_remove_without_a_terminal_needs_yes(monkeypatch) -> None:
+    assert _removing(monkeypatch) == (5, ["remove"])
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
+def test_escrow_remove_says_that_the_vault_key_is_still_the_old_one(capsys, monkeypatch, flags) -> None:
+    refused = VaultUserError("A member has to be approved first.")
+
+    assert _removing(monkeypatch, "--yes", *flags, rotate=refused) == (1, ["remove", "rotate"])
+
+    shown = capsys.readouterr()
+    assert "removed, but the vault key is still the old one: A member has to be approved first." in shown.err
+    assert f"`servonaut vault rotate --vault {VAULT_ID}`" in shown.err
+    if flags:
+        assert json.loads(shown.out)["vault_key_changed"] is False
+
+
+def test_escrow_remove_stopped_during_the_key_change_says_what_is_left(capsys, monkeypatch) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        _removing(monkeypatch, "--yes", rotate=KeyboardInterrupt())
+
+    assert "the vault key is still the old one" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["text", "json"])
+@pytest.mark.parametrize("stopped", [
+    VaultKeyChangeUnknown("The answer to the change of the vault key was lost."), KeyboardInterrupt(),
+], ids=["answer lost", "ctrl-c"])
+def test_escrow_remove_does_not_guess_what_became_of_the_key_change(capsys, monkeypatch, stopped, flags) -> None:
+    note_key_change(stopped, KeyChange.SENT)
+
+    if isinstance(stopped, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            _removing(monkeypatch, "--yes", *flags, rotate=stopped)
+    else:
+        assert _removing(monkeypatch, "--yes", *flags, rotate=stopped) == (1, ["remove", "rotate"])
+
+    shown = capsys.readouterr()
+    assert "The vault recovery key is removed. " in shown.err and "still the old one" not in shown.err
+    assert f"If the vault key was not changed, run `servonaut vault rotate --vault {VAULT_ID}`." in shown.err
+    if flags and not isinstance(stopped, KeyboardInterrupt):
+        assert json.loads(shown.out)["vault_key_changed"] is None
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["words", "json"])
+def test_escrow_remove_says_when_somebody_else_was_faster_with_the_key_change(capsys, monkeypatch, flags) -> None:
+    overtaken = VaultUserError("The key was changed by somebody else meanwhile.")
+    note_key_change(overtaken, KeyChange.OVERTAKEN)
+
+    assert _removing(monkeypatch, "--yes", *flags, rotate=overtaken) == (1, ["remove", "rotate"])
+
+    shown = capsys.readouterr()
+    assert "The vault recovery key is removed. The key was changed by somebody else meanwhile." in shown.err
+    assert "still the old one" not in shown.err and "If the vault key was not changed" not in shown.err
+    assert f"Repeat with `servonaut vault rotate --vault {VAULT_ID}`." in shown.err
+    if flags:
+        assert json.loads(shown.out)["vault_key_changed"] is False
+
+
+def test_escrow_remove_stopped_after_the_key_change_does_not_ask_for_another(capsys, monkeypatch) -> None:
+    stopped = KeyboardInterrupt()
+    say_key_changed(stopped, ["The vault key was changed."])
+
+    with pytest.raises(KeyboardInterrupt):
+        _removing(monkeypatch, "--yes", rotate=stopped)
+
+    shown = capsys.readouterr().err
+    assert "still the old one" not in shown and "vault rotate" not in shown
+
+
+@pytest.mark.parametrize("terminal, flags, asked", [
+    (True, [], True), (False, [], False), (True, ["--json"], False),
+], ids=["terminal", "piped", "json"])
+def test_rotate_asks_about_a_returned_recovery_key_only_at_a_terminal(monkeypatch, terminal, flags, asked) -> None:
+    rotate = AsyncMock(return_value={"rotated": True})
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal)
+    _recovery_key_service(rotate=rotate)
+    try:
+        args = _parser().parse_args(["vault", "rotate", "--vault", VAULT_ID, "--yes", *flags])
+        vault.handle_vault_command(args)
+    finally:
+        vault.set_vault_service_factory(None)
+
+    assert ("recovery_key" in rotate.await_args.kwargs) is asked
+
+
+@pytest.mark.parametrize("how_far", [KeyChange.SENT, KeyChange.NOT_SENT], ids=["answer lost", "refused"])
+def test_rotate_says_when_nobody_knows_whether_the_key_was_changed(monkeypatch, capsys, how_far) -> None:
+    stopped = APIError(status=500, code="server_error", message="oops")
+    note_key_change(stopped, how_far)
+    _recovery_key_service(rotate=AsyncMock(side_effect=stopped))
+    try:
+        code = vault.handle_vault_command(_parser().parse_args(["vault", "rotate", "--vault", VAULT_ID, "--yes"]))
+    finally:
+        vault.set_vault_service_factory(None)
+
+    shown = capsys.readouterr().err
+    said = ("It is not known whether the vault key was changed. If the vault key was not changed, run "
+            f"`servonaut vault rotate --vault {VAULT_ID}`.")
+    assert code == 1 and "HTTP 500" in shown
+    assert (said in shown) is (how_far is KeyChange.SENT)
+
+
+def test_recovery_of_an_older_answer_is_said_in_words(monkeypatch, capsys) -> None:
+    answer = {"recovered": True, "vault_key_changed": False, "reason": "as sent", "next": "as sent too"}
+
+    class Service:
+        async def escrow_recovery_refusal(self, **_kwargs):
+            return None
+
+        async def recover_escrow(self, **_kwargs):
+            return dict(answer)
+
+        async def recovery_notice(self, **_kwargs):  # asked for with the newer format on
+            return []
+
+        async def recovery_reminders(self):
+            return []
+
+    monkeypatch.setattr(vault, "_read_secret", lambda _prompt: "SVTR1-ABCDE")
+
+    assert _run_vault(Service, ["vault", "escrow", "recover", "--vault", "22222222-2222-4222-8222-222222222222", "--yes"]) == 0
+
+    out = capsys.readouterr().out
+    assert out == "You have access to the vault again.\n"
+
+
+@pytest.mark.parametrize(("typed", "answer"), [
+    ("", None), ("  ", None), ("r", False), ("Remove", False), ("SVTR2-AAAA", "SVTR2-AAAA"),
+], ids=["enter", "blank", "r", "remove", "a key"])
+def test_enter_decides_nothing_where_a_recovery_key_has_to_be_typed(monkeypatch, typed, answer) -> None:
+    question = about_recovery_key(RecoveryKeyQuestion("9f3c2a17", None, "owner_unknown"), type_to_keep=True)
+    asked: list[str] = []
+    monkeypatch.setattr(vault, "_ask_hidden", lambda prompt: asked.append(prompt) or typed)
+
+    assert vault._ask_about_key_change(question) == answer
+    assert asked == ["Printed recovery key to keep it, r to remove it, Enter = not now: "]
+
+
+@pytest.mark.parametrize("opens", [True, False], ids=["one opens", "none opens"])
+def test_the_offer_of_a_new_recovery_key_says_whether_one_still_opens(monkeypatch, capsys, opens) -> None:
+    monkeypatch.setattr(vault.sys, "stdin", io.StringIO("n\n"))
+
+    assert asyncio.run(vault._offer_recovery_key(None, "v-1", ask=True, opens=opens)) == 0
+
+    said = capsys.readouterr().err
+    assert ("No recovery key opens this vault" in said) is not opens
+    assert ("Make a new one with" in said) is opens
+
+
 @pytest.mark.asyncio
 async def test_the_reset_result_names_what_only_a_recovery_key_opens(capsys):
     services = SimpleNamespace(status=AsyncMock(return_value={}), next_step=AsyncMock(return_value=None))
@@ -2952,3 +3352,30 @@ def test_an_empty_answer_to_a_secret_question_is_said_in_a_sentence(monkeypatch,
         vault.set_vault_service_factory(None)
 
     assert capsys.readouterr().err.splitlines()[-1] == "Nothing was typed, so nothing was changed."
+
+
+@pytest.mark.parametrize("flags", [[], ["--json"]])
+def test_a_lost_answer_to_a_recovery_arrives_whole_and_is_an_error(flags, capsys, monkeypatch) -> None:
+    said = ("No answer came to the recovery, so it is not known whether it went through. "
+            "Run it again with the same recovery key: it goes on from there.")
+
+    class Service:
+        async def escrow_recovery_refusal(self, **_kwargs):
+            return None
+
+        async def recovery_notice(self, **_kwargs):
+            return []
+
+        async def recover_escrow(self, **_kwargs):
+            raise VaultRecoveryUnknown(said)
+
+    monkeypatch.setattr(vault, "_read_secret", lambda _prompt: "printed")
+    vault.set_vault_service_factory(Service)
+    try:
+        args = _parser().parse_args(["vault", "escrow", "recover", "--vault", VAULT_ID, "--yes", *flags])
+        assert vault.handle_vault_command(args) != 0
+    finally:
+        vault.set_vault_service_factory(None)
+
+    shown = capsys.readouterr()
+    assert said in shown.err.splitlines() and shown.out == ""

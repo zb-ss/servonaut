@@ -114,11 +114,13 @@ def test_each_command_stops_before_anything_is_asked_or_sent(tmp_path, command) 
     api = MagicMock()
     service = _service(path, account=_SECOND, api=api)
     service.identity = MagicMock()
+    service.new_computer = MagicMock()
 
     with pytest.raises(VaultUserError, match=_REFUSED):
         asyncio.run(_COMMANDS[command](service))
 
     assert api.method_calls == [] and service.identity.method_calls == []
+    assert service.new_computer.method_calls == []
     service.store.check_can_keep_key.assert_not_called()
     assert _as_it_was(path) == before
 
@@ -168,12 +170,13 @@ def _sign_in_changes(tmp_path: Path):
     api = MagicMock()
     api.request_signed = AsyncMock(return_value={"device": {}})
     service = _service(path, account=_FIRST, api=api)
+    service.new_computer = None  # its own flow: test_device_flow2.py
     source, wire = _wire(_SECOND)
 
     async def register(**_kwargs):
         service.auth.user_id = _SECOND
         expires = (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()
-        return {"identity": wire, "approval": {"state": "pending", "expires_at": expires}}
+        return {"identity": wire, "approval": {"state": "pending", "expires_at": expires}, "approval_possible": True}
 
     service.identity.register_pending_device = register
     return path, api, service, source, wire

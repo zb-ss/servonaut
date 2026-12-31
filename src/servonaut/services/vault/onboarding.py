@@ -11,9 +11,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Optional
 
+from ..format2_switch import Format2Switch, release_switch
 from .app_update import NEEDS_UPDATE, needs_app_update, update_needed_message, vault_called
+from .ca_certificates import when_label
 from .display import shown_text, terminal_safe
-from .reset_impact import ResetImpact, VaultAtStake
+from .errors import AWAITING_ACCESS_MESSAGE
+from .pending_reset import pending_reset
+from .reset_impact import ResetImpact, VaultAtStake, identity_holders
 from .start_over import (
     ESCROW,
     HELD_BY_MEMBER,
@@ -25,6 +29,7 @@ from .start_over import (
     holders_need_support,
     is_closed,
     offer,
+    shows_newer_format,
     personal_state,
     team_state,
 )
@@ -57,6 +62,33 @@ ADD_DEVICE = NextStep(
     "servonaut vault devices add",
     "vault_add_device",
 )
+#: No device has used the identity yet, so there is none to approve this computer.
+RECOVER_ONLY = NextStep(
+    "recover_device",
+    "Your vault identity is not on this computer. Recover it here with your recovery key.",
+    "servonaut vault recover",
+    "vault_recover",
+)
+def reset_asked_here(reset: Mapping[str, Any]) -> NextStep:
+    """The step while the reset noted on this computer waits and no process is known to hold its keys."""
+    return NextStep(
+        "confirm_reset",
+        f"A reset of your vault identity was requested from this computer on "
+        f"{when_label(reset.get('requested_at'))}. Confirm it with the link in the e-mail, then run "
+        "`servonaut vault recover` and enter the recovery key shown for that request.",
+    )
+
+
+def reset_elsewhere(reset: Mapping[str, Any]) -> NextStep:
+    """The step on a computer without the identity while a reset asked for elsewhere waits."""
+    return NextStep(
+        "confirm_reset",
+        f"A reset of your vault identity was requested on {when_label(reset.get('requested_at'))}. Confirm it "
+        "with the link in the e-mail, or cancel it there if you did not ask for it. Once it is finished, run "
+        "`servonaut vault recover` and enter your new recovery key.",
+    )
+
+
 RECOVER_DEVICE = NextStep(
     "recover_device",
     "This computer used your vault before, but its vault key file is missing. "
@@ -115,14 +147,18 @@ CONFIRM_IDENTITY = NextStep(
 )
 AWAITING_ACCESS = NextStep(
     "awaiting_access",
-    "Waiting for access to your team's vault: an owner's or admin's Servonaut grants it "
-    "while it is open, automatically or after their approval.",
+    AWAITING_ACCESS_MESSAGE,
 )
 CREATE_VAULT = NextStep(
     "create_vault",
     "Create your personal vault to keep SSH keys and secrets encrypted.",
     "servonaut vault create --name Personal",
     "vault_create",
+)
+#: A vault made now would belong to the identity that the waiting reset replaces.
+RESET_WAITS = NextStep(
+    "reset_waits",
+    "Create your vault after the waiting reset of your vault identity is finished or cancelled.",
 )
 NO_VAULT = NextStep(
     "no_vault",
@@ -179,8 +215,29 @@ HOLDER_NEEDS_SUPPORT = "holder_needs_support"
 # Which vault to explain first when several cannot be opened.
 # An update comes first: it is the one thing the person can do at once.
 _PROBLEM_ORDER = (NEEDS_UPDATE, *_PERSONAL_STEPS, HOLDER_NEEDS_SUPPORT, *_TEAM_CODES.values())
+# With the newer format a vault that its printed key opens comes before what only waits.
+_PAPER = _TEAM_CODES[ESCROW]
+_ACTIONS_FIRST = (NEEDS_UPDATE, _PAPER, *(code for code in _PROBLEM_ORDER if code not in (NEEDS_UPDATE, _PAPER)))
 # How many key holders are named before the rest are only counted.
 _NAMED_HOLDERS = 2
+
+
+def identity_replaced(status: object, own_fingerprint: Optional[str]) -> bool:
+    """Whether the account has another vault identity now than the one this computer holds."""
+    remote = status.get("remote") if isinstance(status, Mapping) else None
+    identity = remote.get("identity") if isinstance(remote, Mapping) else None
+    named = identity.get("fingerprint") if isinstance(identity, Mapping) else None
+    return bool(own_fingerprint) and bool(named) and named != own_fingerprint
+
+
+def nobody_can_approve(status: object) -> bool:
+    """Whether no device could approve this computer: none has used the identity yet.
+
+    So it is after a reset whose computer stopped waiting for the e-mail.
+    """
+    remote = status.get("remote") if isinstance(status, Mapping) else None
+    holding = identity_holders(remote.get("devices") if isinstance(remote, Mapping) else None)
+    return holding is not None and not any(device.get("last_seen_at") for device in holding)
 
 
 def identity_step(status: Mapping[str, Any]) -> Optional[NextStep]:
@@ -191,7 +248,12 @@ def identity_step(status: Mapping[str, Any]) -> Optional[NextStep]:
     if not isinstance(identity, Mapping):
         return SETUP
     if not local:
-        return RECOVER_DEVICE if status.get("custody_missing") is True else ADD_DEVICE
+        if status.get("custody_missing") is True:
+            return RECOVER_DEVICE
+        waiting = pending_reset(remote)
+        if waiting is not None:
+            return reset_elsewhere(waiting)
+        return RECOVER_ONLY if nobody_can_approve(status) else ADD_DEVICE
     trust = identity.get("trust_status")
     if trust == "compromised":
         return RESET_IDENTITY
@@ -238,18 +300,23 @@ def vault_step(
     *,
     status: Mapping[str, Any],
     can_create_personal: bool,
+    switch: Optional[Format2Switch] = None,
 ) -> NextStep:
     """The vault step for a user whose identity is confirmed."""
     if not vaults:
-        return CREATE_VAULT if can_create_personal else NO_VAULT
-    blocked = blocking_vaults(vaults, status)
+        if not can_create_personal:
+            return NO_VAULT
+        return CREATE_VAULT if pending_reset(status.get("remote")) is None else RESET_WAITS
+    blocked = blocking_vaults(vaults, status, switch)
     if blocked:
         step, *others = [problem_step(*pair) for pair in blocked]
         if others:  # a vault closed for its own reason is said too, with what can be done about it
             other = others[0]
-            step = replace(other, code=step.code, message=f"{step.message} {other.message}")
+            # A step that can be taken now keeps its own command; an update has none.
+            kept = step if step.code == _PAPER else replace(other, code=step.code)
+            step = replace(kept, message=f"{step.message} {other.message}")
         return step
-    if any(is_awaiting_access(vault) for vault in vaults):
+    if any(is_awaiting_access(vault, switch) for vault in vaults):
         return AWAITING_ACCESS
     return READY
 
@@ -259,6 +326,7 @@ def next_step(
     vaults: Optional[Sequence[Mapping[str, Any]]] = None,
     *,
     can_create_personal: bool = False,
+    switch: Optional[Format2Switch] = None,
 ) -> NextStep:
     """The identity step first; then, when the vault list is known, the vault step."""
     step = identity_step(status)
@@ -266,18 +334,20 @@ def next_step(
         return step
     if vaults is None:
         return READY
-    return vault_step(vaults, status=status, can_create_personal=can_create_personal)
+    return vault_step(vaults, status=status, can_create_personal=can_create_personal, switch=switch)
 
 
-def vault_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
+def vault_problem(
+    vault: Mapping[str, Any], status: Mapping[str, Any], switch: Optional[Format2Switch] = None,
+) -> Optional[str]:
     """The step code explaining why *vault* cannot be opened; None when there is nothing to explain."""
     # Asked first: what such a vault shows of grants and roles says nothing about them.
-    if needs_app_update(vault):
+    if needs_app_update(vault, switch):
         return NEEDS_UPDATE
-    if not is_closed(vault):
+    if not is_closed(vault, switch):
         return None
     if vault.get("kind") == "personal":
-        return _personal_problem(vault, status)
+        return _personal_problem(vault, status, switch)
     if vault.get("kind") != "team":
         return None
     state = team_state(vault)
@@ -286,45 +356,62 @@ def vault_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Option
     return _TEAM_CODES.get(state or "")
 
 
-def _personal_problem(vault: Mapping[str, Any], status: Mapping[str, Any]) -> Optional[str]:
+def _personal_problem(
+    vault: Mapping[str, Any], status: Mapping[str, Any], switch: Optional[Format2Switch],
+) -> Optional[str]:
     state = personal_state(vault)
     if state is None:
         return "vault_state_unknown"
     if state == ESCROW:
         return "keep_vault_recovery_key"
-    result = offer(vault, status)
+    result = offer(vault, status, switch)
     if result.kind == "start_over":
         return "start_over"
     # An identity that is not ready has its own step, which comes first.
     return _REFUSAL_CODES.get(result.reason or "")
 
 
-def closed_personal_code(vault: Mapping[str, Any]) -> Optional[str]:
+def closed_personal_code(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> Optional[str]:
     """:func:`vault_problem` of a closed personal vault for someone whose identity is usable."""
-    if needs_app_update(vault):
+    if needs_app_update(vault, switch):
         return NEEDS_UPDATE
-    return _personal_problem(vault, _USABLE_IDENTITY)
+    return _personal_problem(vault, _USABLE_IDENTITY, switch)
 
 
 def blocking_vaults(
-    vaults: Sequence[Mapping[str, Any]], status: Mapping[str, Any]
+    vaults: Sequence[Mapping[str, Any]], status: Mapping[str, Any], switch: Optional[Format2Switch] = None,
 ) -> list[tuple[str, Mapping[str, Any]]]:
     """The step codes and vaults to explain first, when vaults cannot be opened.
 
     One vault, or two when an update and another reason are both to be said.
     """
+    newer = (switch or release_switch()).ready
+    order = _ACTIONS_FIRST if newer else _PROBLEM_ORDER
     found = sorted(
-        ((code, vault) for vault in vaults if (code := vault_problem(vault, status)) is not None),
-        key=lambda pair: _PROBLEM_ORDER.index(pair[0]),
+        ((code, vault) for vault in vaults if (code := vault_problem(vault, status, switch)) is not None),
+        key=lambda pair: order.index(pair[0]),
     )
     others = [pair for pair in found[1:] if pair[0] != NEEDS_UPDATE]
-    return found[:1] + (others[:1] if found and found[0][0] == NEEDS_UPDATE else [])
+    said_too = found and (found[0][0] == NEEDS_UPDATE or (newer and found[0][0] == _PAPER))
+    return found[:1] + (others[:1] if said_too else [])
+
+
+# Of a newer vault: what is true today, without promising when that changes.
+_NEWER_KEY_KEPT = (
+    "Your personal vault can only be opened with its own recovery key (it starts with SVTR2-). Servonaut "
+    "cannot open this vault with that recovery key after an identity reset yet. A later version may be able "
+    "to. If you want to wait for it, keep the vault."
+)
 
 
 def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
     """The step for a :func:`vault_problem` code, with service names made inert."""
-    if code == "keep_vault_recovery_key" and can_discard(vault):
+    if code == "keep_vault_recovery_key":
         step = _PERSONAL_STEPS[code]
+        if shows_newer_format(vault):
+            step = replace(step, message=_NEWER_KEY_KEPT)
+        if not can_discard(vault):
+            return step
         return replace(
             step, command=_START_OVER_COMMAND,
             message=f"{step.message} If you no longer have the key, you can start over with an empty vault.",
@@ -355,9 +442,10 @@ def problem_step(code: str, vault: Mapping[str, Any]) -> NextStep:
         )
     if code == "team_locked_out":
         return NextStep(code, f'Nobody holds the key of the team vault "{name}" any more. Its items cannot be read.')
+    prefix = "SVTR2-" if shows_newer_format(vault) else "SVTR1-"
     return NextStep(
         code,
-        f'The team vault "{name}" can be opened with its recovery key (it starts with SVTR1-).',
+        f'The team vault "{name}" can be opened with its recovery key (it starts with {prefix}).',
         escrow_recover_command(vault),
     )
 
@@ -428,14 +516,14 @@ def _support_message(name: str, vault: Mapping[str, Any]) -> str:
     )
 
 
-def is_awaiting_access(vault: Mapping[str, Any]) -> bool:
+def is_awaiting_access(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> bool:
     """A team vault this member may read but holds no key for yet.
 
     Viewers never read team vault items, so they are not waiting for anything.
     """
     # What a vault of a newer format shows of grants says nothing about them.
     return (
-        not needs_app_update(vault)
+        not needs_app_update(vault, switch)
         and vault.get("kind") == "team"
         and vault.get("my_grant") is None
         and vault.get("my_role") in {"owner", "admin", "member"}

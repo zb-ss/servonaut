@@ -44,6 +44,7 @@ def _widget_files() -> list[pathlib.Path]:
 # ---------------------------------------------------------------------------
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
+        "vault_add_match",  # a dialog button built through a helper; inherits the button rules
         # The Connectors pages: buttons sit in action rows and take the shared
         # button styles, the texts need none; the ids are for handlers and tests.
         "connectors_about",
@@ -379,6 +380,48 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         # their look comes from the shared button, header and workspace rules.
         "vault_lost_devices",
         "vault_start_over",
+        # The newer vault format's actions: found by id to show and enable them; their look
+        # comes from the shared button, header and group rules.
+        "vault_new_recovery_key",
+        "vault_recover_vault",
+        "vault_recovery_group",
+        "vault_recovery_keys",
+        "vault_remove_recovery_key",
+        "vault_upgrade",
+        "vault_key_label",  # Reason: the dialog's only Input; dialog input styling applies
+        "first_recipients",  # Reason: text rows inside the dialog body; its styles apply
+        "first_recipients_hint",  # Reason: one line in the dialog's status area
+        "vrg_content",  # Reason: workspace content column; the workspace-content class styles it
+        "vrg_go_on",  # Reason: Button in the screen's ActionRow; shared button styling
+        "vrg_later",  # Reason: ActionButton in the same row; shared button styling
+        "vdf_content",  # Reason: workspace content column; the workspace-content class styles it
+        "vdf_keep",  # Reason: ActionButton in the screen's ActionRow; shared button styling
+        "vdf_replace",  # Reason: Button in the same row; shared button styling
+        "vault_recovery_sheet",  # Reason: Static line inside VaultRecoveryConfirmModal; dialog text styling
+        "vault_question_later",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
+        "vault_question_lines",  # Reason: Static in VaultQuestionModal's body; shared dialog styling
+        "vault_question_owner",  # Reason: Static in VaultQuestionModal's status area; shared dialog styling
+        "vault_question_remove",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
+        "vault_question_typed",  # Reason: SecretInput in VaultQuestionModal; shared dialog input styling
+        "vault_question_yes",  # Reason: Button in VaultQuestionModal's action row; shared dialog styling
+        "vault_key_label_hint",  # Reason: Static line inside VaultRecoveryLabelModal; dialog text styling
+        "vup_account",  # Reason: status line of VaultUpgradeScreen; styled by the screen-status class
+        "vup_back",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_busy",  # Reason: BusyIndicator of VaultUpgradeScreen; shared indicator styling
+        "vup_close",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_content",  # Reason: workspace content column of VaultUpgradeScreen; shared workspace styling
+        "vup_continue",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_later",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_members",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_name",  # Reason: the screen's only Input; global input styling
+        "vup_notice",  # Reason: line above the step of VaultUpgradeScreen; styled by the screen-description class
+        "vup_retry",  # Reason: ActionButton in VaultUpgradeScreen's action row; shared button styling
+        "vup_step",  # Reason: step line of VaultUpgradeScreen; styled by the screen-description class
+        "vup_title",  # Reason: title of VaultUpgradeScreen; styled by the screen-title class
+        "vup_upgrade",  # Reason: Button in VaultUpgradeScreen's action row; shared button styling
+        "vkc_content",  # Reason: workspace content column of VaultKeepItemsScreen; shared workspace styling
+        "vkc_continue",  # Reason: ActionButton in VaultKeepItemsScreen's action row; shared button styling
+        "vkc_later",  # Reason: ActionButton in VaultKeepItemsScreen's action row; shared button styling
         "vso_account",
         "vso_actions",
         "vso_back",

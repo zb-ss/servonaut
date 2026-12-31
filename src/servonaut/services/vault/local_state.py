@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import VaultUserError
+from .format2_state import Format2State, discard_in, note_accepted
 from .state_lock import remove_stale_temporaries, state_lock
 
 # For a head recorded without saying what it was checked against.
@@ -30,6 +31,20 @@ _UNCHECKED = object()
 
 
 logger = logging.getLogger(__name__)
+
+
+#: A request for an identity reset without an answer: its link lasts a day at the service, and an hour on top.
+_UNANSWERED_LAPSES_AFTER = 25 * 60 * 60
+#: Resets noted per account: the one that waits and requests after it that got no answer.
+_NOTES_KEPT = 3
+
+
+def _reset_notes(state: Mapping[str, Any], user_id: int) -> list[dict[str, Any]]:
+    notes = state.get("reset_devices")
+    kept = notes.get(str(user_id)) if isinstance(notes, dict) else None
+    rows = kept if isinstance(kept, list) else [kept]
+    return [dict(note) for note in rows if isinstance(note, dict) and all(
+        isinstance(note.get(name), str) and note.get(name) for name in ("identity_id", "device_id"))]
 
 
 class LocalStateError(RuntimeError):
@@ -49,7 +64,7 @@ AUDIT_RAN_MEANWHILE = (
 )
 
 
-class VaultLocalState:
+class VaultLocalState(Format2State):
     """Persist public pins and monotonic version/revision observations."""
 
     def __init__(self, path: Path | None = None) -> None:
@@ -58,7 +73,8 @@ class VaultLocalState:
     def load(self) -> dict[str, Any]:
         """Return the persisted state, or an empty state before first use."""
         if not self._path.exists():
-            return {"v": 1, "identity_pins": {}, "vault_heads": {}, "item_revisions": {}, "ca_audit_heads": {}}
+            return self._with_held(
+                {"v": 1, "identity_pins": {}, "vault_heads": {}, "item_revisions": {}, "ca_audit_heads": {}})
         _require_safe_file(self._path)
         try:
             with self._path.open("r", encoding="utf-8") as handle:
@@ -70,7 +86,7 @@ class VaultLocalState:
         for key in ("identity_pins", "vault_heads", "item_revisions", "ca_audit_heads"):
             if not isinstance(data.get(key, {}), dict):
                 raise LocalStateError("Vault local state has an invalid shape")
-        return data
+        return self._with_held(data)
 
     def update(self, change: Callable[[dict[str, Any]], None]) -> None:
         """Apply one caller's *change* to the state as it is now, and persist it.
@@ -80,13 +96,14 @@ class VaultLocalState:
         and it must not wait for anything or call ``update`` again.
         """
         # Most calls repeat what is already recorded: those take no lock.
-        if not _changed_by(change, self.load()):
-            return
-        _ensure_safe_directory(self._path.parent)
-        with state_lock(self._path):
-            state = self.load()
-            if _changed_by(change, state):
-                self._write(state)
+        with self._stored_only():
+            if not _changed_by(change, self.load()):
+                return
+            _ensure_safe_directory(self._path.parent)
+            with state_lock(self._path):
+                state = self.load()
+                if _changed_by(change, state):
+                    self._write(state)
 
     def _write(self, state: dict[str, Any]) -> None:
         """Atomically persist an already validated public state document."""
@@ -159,7 +176,8 @@ class VaultLocalState:
             notes = _notes(state)
             earlier = notes.get(key)
             earlier = dict(earlier) if _is_start_over_note(earlier, user_id) else None
-            first = None if earlier is None else earlier.get("sent_at")
+            # One whose vault was found gone is not a request still open.
+            first = None if earlier is None or "seen_gone" in earlier else earlier.get("sent_at")
             sent_at = first if _is_time(first) and first <= request["last_sent_at"] else request["last_sent_at"]
             notes[key] = {**request, "sent_at": sent_at}
             result[:] = [dict(notes[key]), earlier]
@@ -192,13 +210,57 @@ class VaultLocalState:
 
         self.update(clear)
 
-    def reported_grant_note(self, vault_id: str) -> dict[str, Any] | None:
+    def reset_device_notes(self, user_id: int) -> list[dict[str, Any]]:
+        """The resets this account asked for that are still noted here, newest last."""
+        return _reset_notes(self.load(), user_id)
+
+    def reset_device_note(self, user_id: int) -> dict[str, str] | None:
+        """The identity and device of the newest reset noted here."""
+        notes = self.reset_device_notes(user_id)
+        return {name: notes[-1][name] for name in ("identity_id", "device_id")} if notes else None
+
+    @staticmethod
+    def reset_request_unanswered(note: Mapping[str, Any]) -> bool:
+        """Whether the request *note* was written for may still be answered."""
+        asked = note.get("unanswered")
+        return isinstance(asked, (int, float)) and 0 <= time.time() - asked < _UNANSWERED_LAPSES_AFTER
+
+    def set_reset_device_note(
+        self, user_id: int, identity_id: str, device_id: str, *, unanswered: bool = False,
+    ) -> None:
+        """Ids only: no key and no recovery key is noted.
+
+        A request without an answer may never have arrived, so it is noted
+        beside the earlier ones.  An answered one is the only reset there is.
+        """
+        note: dict[str, Any] = {"identity_id": identity_id, "device_id": device_id}
+        if unanswered:
+            note["unanswered"] = int(time.time())
+        self._change_reset_notes(user_id, lambda notes: [
+            *(row for row in notes if unanswered and row["identity_id"] != identity_id), note][-_NOTES_KEPT:])
+
+    def set_reset_device_notes(self, user_id: int, notes: list[dict[str, Any]]) -> None:
+        self._change_reset_notes(user_id, lambda _notes: notes)
+
+    def _change_reset_notes(
+        self, user_id: int, change: Callable[[list[dict[str, Any]]], list[dict[str, Any]]],
+    ) -> None:
+        """Read and write under one lock, so that no note of another window is lost."""
+        self.update(lambda state: _put(
+            state, "reset_devices", str(user_id), change(_reset_notes(state, user_id)) or None))
+
+    def clear_reset_device_note(self, user_id: int, identity_id: str | None = None) -> None:
+        """Drop the note of the reset that made *identity_id*, or every note."""
+        self._change_reset_notes(user_id, lambda notes: [
+            note for note in notes if identity_id is not None and note["identity_id"] != identity_id])
+
+    def reported_grant_note(self, vault_id: str, state: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """The approval of a reported identity's grant that is not settled by a key change yet.
 
         A note that cannot be read is ``{"damaged": True}``: it approves
         nothing, and the key change it stands for is still due.
         """
-        return _reported_note(self.load(), vault_id)
+        return _reported_note(self.load() if state is None else state, vault_id)
 
     def reported_grant_vault_ids(self) -> list[str]:
         notes = self.load().get("reported_grants")
@@ -222,14 +284,39 @@ class VaultLocalState:
             _put(state, "reported_grants", vault_id, None)
             _put(state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": []})
 
-        self.update(settle)
+        self.update_once_accepted(settle)
+
+    def accept_recovery(self, accepted: Any, note: Any) -> None:
+        """What a recovery goes on with and the note of its key change, in one write before the request."""
+        if (accepted.binding.vault_id, accepted.binding.escrow_id) != (note.vault_id, note.escrow_id):
+            raise LocalStateError("Refusing to note one recovery as another")
+        self.owe_recovery_key_change(note, also=lambda state: note_accepted(state, note.user_id, accepted))
+
+    def owe_recovery_key_change(self, note: Any, *, also: Callable[[dict[str, Any]], None] | None = None) -> None:
+        """The note of a recovery and, with it, the mark that everybody is asked about again.
+
+        Both are written before the request goes out, and no answer takes the
+        mark back: a refusal or an older grant listed again shows nothing about
+        whether the request was carried out. A mark this account already has
+        stays as it is, with its confirmations.
+        """
+        def mark(state: dict[str, Any]) -> None:
+            _mark_everybody(state, note.vault_id, note.user_id)
+            if also is not None:
+                also(state)
+
+        self.owe_rotation(note, also=mark)
+
+    def ask_everybody_again(self, vault_id: str, user_id: int) -> None:
+        """The same mark where the key change of a recovery made on another computer is finished."""
+        self.update(lambda state: _mark_everybody(state, vault_id, user_id))
 
     def confirm_access(self, vault_id: str, user_id: int, fingerprint: str) -> None:
         """Remember that the person let this identity in; only a marked vault keeps track."""
         def confirm(state: dict[str, Any]) -> None:
             mark = _access_mark(state, vault_id)
-            if mark is None:
-                return
+            if mark is None or mark.get("user_id") not in (None, user_id):
+                return  # another account's mark says nothing about this one
             known = mark["confirmed"] if mark.get("user_id") == user_id else []
             _put(state, "ask_before_access", vault_id,
                  {"user_id": user_id, "confirmed": sorted({*known, fingerprint})})
@@ -237,9 +324,12 @@ class VaultLocalState:
         self.update(confirm)
 
     def forget_vault(self, vault_id: str) -> None:
-        """Drop what is stored about one removed vault, the pending note included."""
+        """Drop what is stored about one removed vault, the pending note included.
+
+        Its id is kept, so that the vault is not read as a new one if it is shown again.
+        """
         def forget(state: dict[str, Any]) -> None:
-            state.get("vault_heads", {}).pop(vault_id, None)
+            discard_in(state, vault_id)
             _put(state, "reported_grants", vault_id, None)
             _put(state, "ask_before_access", vault_id, None)
             notes = state.get("start_over_pending")
@@ -294,7 +384,7 @@ class VaultLocalState:
                     raise LocalStateError("Vault version rollback detected")
             heads[vault_id] = {"version": version, "record_hash": record_hash}
 
-        self.update(record)
+        self.update_once_accepted(record)
 
     def record_item_revision(self, item_id: str, revision: int) -> None:
         """Record a verified item revision, rejecting a rollback locally."""
@@ -404,13 +494,13 @@ def _require_safe_file(path: Path) -> None:
         raise LocalStateError("Vault state file permissions are too broad")
 
 
-def _put(state: dict[str, Any], section: str, key: str, value: dict[str, Any] | None) -> None:
+def _put(state: dict[str, Any], section: str, key: str, value: dict[str, Any] | list[Any] | None) -> None:
     """Set or drop one entry of an optional section; an empty or unreadable section goes."""
     entries = state.get(section)
     entries = dict(entries) if isinstance(entries, dict) else {}
     entries.pop(key, None)
     if value is not None:
-        entries[key] = dict(value)
+        entries[key] = list(value) if isinstance(value, list) else dict(value)
     if entries:
         state[section] = entries
     else:
@@ -423,6 +513,12 @@ def _reported_note(state: dict[str, Any], vault_id: str) -> dict[str, Any] | Non
         return None
     note = notes[vault_id] if isinstance(notes, dict) else None
     return dict(note) if _is_reported_grant_note(note) else {"damaged": True}
+
+
+def _mark_everybody(state: dict[str, Any], vault_id: str, user_id: int) -> None:
+    found = _access_mark(state, vault_id)
+    if found is None or found.get("user_id") not in (None, user_id):
+        _put(state, "ask_before_access", vault_id, {"user_id": user_id, "confirmed": []})
 
 
 def _access_mark(state: dict[str, Any], vault_id: str) -> dict[str, Any] | None:
