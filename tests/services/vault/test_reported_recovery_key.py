@@ -507,6 +507,19 @@ def test_a_failure_after_the_vault_key_changed_says_so() -> None:
             raise KeyError("untouched")
 
 
+def test_a_key_that_is_not_listed_any_more_is_not_to_be_removed() -> None:
+    gone = {"escrow_id": "k", "remove_command": "", "change_command": "`servonaut vault rotate --vault v`"}
+
+    one = reported_recovery_keys_sentence([{**gone, "label": 'Safe" x'}, *_rows("Bank")])
+    many = reported_recovery_keys_sentence([{**gone, "label": label} for label in "abcd"], 'the vault "Ops"')
+
+    assert one.count("The recovery key ") == 2 and one.index('"Bank" opens the vault') < one.index("Safe' x")
+    assert one.endswith("it can open the vault until the vault key is changed again. "
+                        "Run `servonaut vault rotate --vault v`.")
+    assert many.startswith('4 recovery keys (among them "a", "b", "c") got the new vault key too and are not listed')
+    assert many.count("`servonaut") == 1 and 'they can open the vault "Ops" until' in many
+
+
 def test_an_approval_prompt_says_that_the_identity_is_listed_as_reported() -> None:
     entry = {"user_id": 3, "status": "awaiting_grant", "identity": {"compromised_at": "2026-01-01T00:00:00Z"}}
 
@@ -533,7 +546,7 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
                 **_OWNER_FIRST.wire, "trust_status": "compromised"}
         if path.endswith("/rotate") and listed != "still":
             service.vault["escrow"] = [] if listed == "no more" else [
-                {**_escrow(OWNER, "first"), "label": "another paper"}]
+                {**_escrow(OWNER, "first", secret=b"\x05" * 32), "label": "another paper"}]
         return answer
 
     monkeypatch.setattr(service, "request_signed", request)
@@ -542,7 +555,27 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(tmp_path, mon
 
     assert service.deletes == ["before"] and _sealed(service) == ["first"]
     assert [(key["escrow_id"], key["label"]) for key in result["reported_recovery_keys"]] == [("first", "recovery")]
-    assert f"`servonaut vault escrow remove --vault {VAULT_ID} --key first`" in rotation_summary(result)
+    said = rotation_summary(result)
+    # The ID stands for this very key, or a command naming it would reach another one.
+    assert (f"`servonaut vault escrow remove --vault {VAULT_ID} --key first`" in said) is (listed == "still")
+    assert (f"Run `servonaut vault rotate --vault {VAULT_ID}`." in said) is (listed != "still")
+
+
+def test_what_one_read_found_reported_stands_when_the_next_one_fails(tmp_path) -> None:
+    service = _vault(tmp_path)
+    answers = iter([{"noted"}, PermissionError(13, "Permission denied"), {"later"}])
+
+    def reported(_vault, _identities):
+        if isinstance(answer := next(answers), Exception):
+            raise answer
+        return answer
+
+    service.client.roster = SimpleNamespace(reported=reported)
+    listed = {"identities": {"listed": {"identity_id": "listed", "trust_status": "compromised"}}}
+
+    found, unread = service.rotation._reported_by_now({"before"}, {}, listed, None, {})
+
+    assert found == {"before", "noted", "listed", "later"} and unread
 
 
 @pytest.mark.asyncio

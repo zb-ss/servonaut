@@ -12,8 +12,9 @@ import pytest
 
 from tests.format2_position import only_off, only_on
 from servonaut.services.api_client import APIError
-from servonaut.services.vault import crypto
+from servonaut.services.vault import command_service, crypto
 from servonaut.services.vault.command_service import VaultCommandService, VaultSshLease
+from servonaut.services.vault.display import vault_key_rotated_first
 from servonaut.services.vault.errors import (
     OWN_SERVER_KEY_REFUSED,
     OWN_SERVER_PERSONAL_VAULT_ONLY,
@@ -26,6 +27,7 @@ from servonaut.services.vault.identity_client import DEVICE_PLATFORMS, device_pl
 from servonaut.services.vault.identity_store import IdentityStore
 from servonaut.services.vault.local_state import LocalStateError, VaultLocalState
 from servonaut.services.vault.state_lock import StateLockError
+from servonaut.services.vault.team_vault_client import VaultRotationBlockedError
 from servonaut.services.vault.team_vault_client import VaultStateError
 from servonaut.utils.validation import ValidationError
 
@@ -1012,13 +1014,45 @@ async def test_a_stop_after_the_vault_key_change_still_says_that_it_was_changed(
     said = str(stopped.value)
     assert "the server is not bound to this item" in said
     assert ("The vault key was rotated first" in said and '"Office safe" opens the vault' in said) is due
+    assert ("Not all of it was noted. Another key stays." in said) is due
 
 
 def _rotated_with_a_reported_key(world):
     async def rotate(*args, **kwargs):
         return {**(await world.rotate(*args, **kwargs) or {}),
-                "reported_recovery_keys": [{"escrow_id": "k", "label": "Office safe"}]}
+                "reported_recovery_keys": [{"escrow_id": "k", "label": "Office safe"}],
+                "state_note": "Not all of it was noted.", "recovery_key_change_notes": ["Another key stays."]}
     return rotate
+
+
+@pytest.mark.asyncio
+async def test_an_ssh_rotation_says_what_the_vault_key_change_before_it_found(monkeypatch) -> None:
+    world = _RotationWorld(("server-1",))
+    world.vault["rotation"] = {"required": True, "reasons": ["member_removed"]}
+    service = world.service(monkeypatch)
+    service.rotation.rotate = _rotated_with_a_reported_key(world)
+
+    said = vault_key_rotated_first(await _rotate_on(service, "server-1"))
+
+    assert '"Office safe" opens the vault' in said
+    assert said.endswith("Not all of it was noted. Another key stays.")
+
+
+@pytest.mark.asyncio
+async def test_a_retried_key_change_says_what_it_found() -> None:
+    rows = [{"escrow_id": "k", "label": "Office safe"}]
+    service = SimpleNamespace(rotation=SimpleNamespace(rotate=AsyncMock(return_value={
+        "reported_recovery_keys": rows, "state_note": "Not all of it was noted.",
+        "reported_items_note": "Items of Sam.", "earlier_change": "An earlier change was made."})))
+    run = {"vault": {"vault_id": "v"}, "recovery_key_change_notes": ["Another key stays."]}
+    blocked = {"v": VaultRotationBlockedError("refused")}
+
+    await command_service._retry_blocked_rotations(
+        service, [run, {"vault": {"vault_id": "w"}}], blocked, every_vault=False, rotating=lambda _vault_id: {})
+
+    assert blocked == {} and run["reported_recovery_keys"] == rows
+    assert run["recovery_key_change_notes"] == ["Another key stays.", "Not all of it was noted."]
+    assert (run["reported_items_note"], run["earlier_change"]) == ("Items of Sam.", "An earlier change was made.")
 
 
 @pytest.mark.asyncio

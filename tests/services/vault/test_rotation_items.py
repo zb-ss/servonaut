@@ -874,6 +874,29 @@ async def test_a_grant_run_says_which_reported_recovery_keys_got_the_new_key() -
 
 
 @pytest.mark.asyncio
+async def test_a_grant_run_says_what_its_key_change_could_not_note(monkeypatch) -> None:
+    service = _reported_team(_REPORTED)
+    service.vault.update(rotation={"required": True}, permissions={"grant": True})
+    client, rotate = service.client, service.rotation.rotate
+    client.list_vaults = lambda: _answer([{"vault_id": VAULT_ID}])
+
+    async def noted_in_part(*args, **kwargs):
+        return {**await rotate(*args, **kwargs), "state_note": "Not all of it was noted."}
+
+    monkeypatch.setattr(service.rotation, "rotate", noted_in_part)
+    command = SimpleNamespace(
+        store=SimpleNamespace(identity=OWNER), vaults=client, rotation=service.rotation,
+        grants=GrantProcessor(client), identity_review=IdentityReview(client),
+        config=SimpleNamespace(vault=SimpleNamespace(auto_grant=True)),
+    )
+
+    (run,) = await VaultCommandService.process_grants(command)
+
+    assert "Not all of it was noted." in run["recovery_key_change_notes"]
+    assert "Not all of it was noted." in grant_summary([run])
+
+
+@pytest.mark.asyncio
 async def test_an_author_whose_new_identity_cannot_be_approved_yet_is_said_so() -> None:
     service = _Service([_item(MEMBER)])
     service.client._pins.observe(_Person(3, "g", OTHER_ITEM_ID).wire)
@@ -1500,8 +1523,10 @@ async def test_a_personal_vault_this_app_cannot_open_is_left_out_of_the_picker()
 _ESCROW_SECRET = b"e" * 32
 
 
-def _escrow(owner: _Person, escrow_id: str, signer: _Person | None = None) -> dict:
-    enc_key = crypto.x25519_public(_ESCROW_SECRET)
+def _escrow(
+    owner: _Person, escrow_id: str, signer: _Person | None = None, *, secret: bytes | None = None,
+) -> dict:
+    enc_key = crypto.x25519_public(secret or _ESCROW_SECRET)
     message = crypto.escrow_message(VAULT_ID, escrow_id, enc_key, "recovery", owner.identity_id)
     return {"escrow_id": escrow_id, "label": "recovery", "owner_identity_id": owner.identity_id,
             "enc_public_key": _b64(enc_key), "signature": _b64(crypto.sign((signer or owner).signing_seed, message))}

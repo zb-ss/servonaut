@@ -242,8 +242,11 @@ async def rotate_once(
         other_keys_removed_note(removal.label, run.vault_id) for removal in record.listed_with_other_keys())]
     if key_notes:
         result["recovery_key_change_notes"] = list(dict.fromkeys(key_notes))
+    # The list may name another owner than the one whose signature was checked.
+    signers = {key.escrow_id: str(key.owner_identity_id) for key in recovery.seal if key.owner_identity_id}
     if keys := keys_of_reported_identities(
-            judged, {key.escrow_id for key in recovery.seal if not _told_of_report(run, key)}, reported):
+            judged, {key.escrow_id for key in recovery.seal if not _told_of_report(run, key)}, reported,
+            signers=signers, now=run.vault):
         result["reported_recovery_keys"] = keys
     if waiting:
         result["pending"] = waiting

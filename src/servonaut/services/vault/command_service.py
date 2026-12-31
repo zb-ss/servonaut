@@ -59,6 +59,7 @@ from .ca_enrollment import CaEnrollmentExecutor, EnrollmentResult, deliver_krl, 
 from .display import (
     IdentityApprovalRequest,
     key_change_not_allowed,
+    key_change_notes,
     key_change_required,
     may_change_vault_key,
     own_identity_reported,
@@ -374,7 +375,8 @@ def _after_key_change(key_change: Mapping[str, Any] | None) -> Iterator[None]:
         changed = vault_key_rotated_first({
             "vault_key_rotated": True, "members_skipped": key_change.get("skipped"),
             "first_recipients": key_change.get("first_recipients"),
-            "reported_recovery_keys": key_change.get("reported_recovery_keys")})
+            "reported_recovery_keys": key_change.get("reported_recovery_keys"),
+            "recovery_key_change_notes": key_change_notes(key_change)})
         raise VaultUserError(f"{vault_failure_reason(exc).rstrip('.')}. {changed}") from exc
 
 
@@ -557,7 +559,7 @@ async def _process_vault_grants(
             reported_items = (rotated or {}).get("reported_items_note")
             earlier_change = (rotated or {}).get("earlier_change")
             keys_line = (rotated or {}).get("recovery_keys_line")
-            key_notes = list((rotated or {}).get("recovery_key_change_notes") or ())
+            key_notes = key_change_notes(rotated)
             unnamed = (rotated or {}).get("unnamed_holders_note")
             first = (rotated or {}).get("first_recipients")
             newer_rule = key_change_items.switched_on(service.vaults)
@@ -766,10 +768,13 @@ async def _retry_blocked_rotations(
         try:
             rotated = await service.rotation.rotate(blocked_id, **rotating(blocked_id))
             said = {key: (rotated or {}).get(key)
-                    for key in ("recovery_keys_line", "unnamed_holders_note", "first_recipients")}
+                    for key in ("recovery_keys_line", "unnamed_holders_note", "first_recipients",
+                                "reported_items_note", "earlier_change")}
             for run in runs:
                 if str((run.get("vault") or {}).get("vault_id")) == blocked_id:
                     run.update({key: line for key, line in said.items() if line is not None})
+                    if notes := [*(run.get("recovery_key_change_notes") or ()), *key_change_notes(rotated)]:
+                        run["recovery_key_change_notes"] = notes
         except VaultRotationBlockedError as exc:
             exc.vault_id = blocked_id
             blocked[blocked_id] = exc
@@ -3372,6 +3377,8 @@ class VaultCommandService:
                 result["reported_recovery_keys"] = reported
             if (first := (key_change or {}).get("first_recipients")) is not None:
                 result["first_recipients"] = first
+            if notes := key_change_notes(key_change):
+                result["recovery_key_change_notes"] = notes
             outcomes: list[dict[str, Any]] = result["hosts"]
             try:
                 await self._prepare_rotation_hosts(team, targets, new_public_key, new_private, prepared, outcomes)

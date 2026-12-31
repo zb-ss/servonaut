@@ -18,7 +18,7 @@ from servonaut.services.api_client import APIError
 
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VerifiedChain, VerifiedRecoveryKey
-from .display import first_recipients_sentence, terminal_safe
+from .display import first_recipients_sentence, key_change_notes, reported_recovery_keys_sentence, terminal_safe
 from .change_record import KeyChange
 from .errors import (
     CONTACT_URL, VaultUserError, add_done_before, key_change_of, say_key_changed, vault_failure_reason,
@@ -375,14 +375,16 @@ def kept_sentence(case: Case, escrow_id: str) -> str:
     return _UNTAGGED_KEPT.format(name=name, url=CONTACT_URL)
 
 
-def _first_time(changed: Any) -> str:
-    """Who got the changed key for the first time, to go on with a sentence; else empty."""
-    said = first_recipients_sentence(changed.get("first_recipients") if isinstance(changed, Mapping) else None)
-    return f" {said}" if said else ""
+def _found_by(changed: Any) -> str:
+    """What the key change found, to go on with a sentence: who got it for the first time and which keys to mind."""
+    answer = changed if isinstance(changed, Mapping) else {}
+    said = [first_recipients_sentence(answer.get("first_recipients")),
+            reported_recovery_keys_sentence(answer.get("reported_recovery_keys")), *key_change_notes(answer)]
+    return "".join(f" {sentence}" for sentence in said if sentence)
 
 
 def _removed_and_changed(removed: list[str], changed: Any) -> str:
-    return f"{removed_and_changed(removed)}{_first_time(changed)}"
+    return f"{removed_and_changed(removed)}{_found_by(changed)}"
 
 
 async def _remove_declined(
@@ -480,7 +482,7 @@ async def _settle(
                         raise
                     reason = vault_failure_reason(exc)
                     raise VaultUserError(f"{sentence}{due} {reason}") from exc
-                sentence += _CHANGE_DONE + _first_time(changed)
+                sentence += _CHANGE_DONE + _found_by(changed)
             said.append(sentence)
         said += [_FINISHED.format(key=short_id(escrow_id)) for escrow_id in sorted(done.proven)]
         answered = {escrow_id for escrow_id, _digest_, signed_by in owed.sealable if signed_by is not None}

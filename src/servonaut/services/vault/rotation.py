@@ -635,7 +635,7 @@ class RotationService:
             result["state_note"] = " ".join(notes)
         # The rows that were sealed to: whatever is listed under these ids by now, they got the new key.
         if escrow_grants and (keys := keys_of_reported_identities(
-                vault, {grant["escrow_id"] for grant in escrow_grants}, reported)):
+                vault, {grant["escrow_id"] for grant in escrow_grants}, reported, now=changed)):
             result["reported_recovery_keys"] = keys
         if reported_items:
             result["reported_items_note"] = reported_items
@@ -662,13 +662,17 @@ class RotationService:
 
         Notes that cannot be read must not hide what the service answered: they are named in the second value.
         """
-        read = [vault for vault in reads if vault is not None]
-        listed = before.union(*(reported_identity_ids(vault) for vault in read))
-        try:
-            return listed.union(*(self._reported_ids(vault) for vault in read)), None
-        except Exception as exc:  # noqa: BLE001 - the request was answered already
-            logger.info("Could not read what is reported by now (%s)", type(exc).__name__)
-            return listed, not_noted(exc)
+        found, unread = set(before), None
+        for vault in reads:
+            if vault is None:
+                continue
+            found |= reported_identity_ids(vault)
+            try:
+                found |= self._reported_ids(vault)
+            except Exception as exc:  # noqa: BLE001 - the request was answered already
+                logger.info("Could not read what is reported by now (%s)", type(exc).__name__)
+                unread = unread or not_noted(exc)
+        return found, unread
 
     async def _decide_reported(
         self, vault: Mapping[str, Any], identity: Any, ask: KeyChangeAnswer, answers: dict[tuple[str, ...], bool],

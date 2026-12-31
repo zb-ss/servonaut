@@ -206,11 +206,11 @@ async def test_a_stop_after_that_change_still_names_them(monkeypatch: Any) -> No
     assert SENTENCE in str(caught.value)
 
 
-def changing(maker: Maker) -> None:
+def changing(maker: Maker, **found: Any) -> None:
     """The key change of a recovery key setup, which answers that SAM got the key."""
     async def key_change() -> dict[str, Any]:
         await Maker.key_change(maker)
-        return {"first_recipients": [SAM]}
+        return {"first_recipients": [SAM], **found}
 
     maker.key_change = key_change
 
@@ -237,3 +237,18 @@ async def test_a_setup_that_takes_a_kept_key_back_names_them(tmp_path: Path) -> 
 
     assert any(note.endswith("so the vault key was changed. For the first time from this computer: "
                              "Sam Roe (user 52).") for note in result["notes"]), result["notes"]
+
+
+@pytest.mark.parametrize("takes_back", [False, True])
+@pytest.mark.asyncio
+async def test_a_setup_says_what_else_its_key_change_found(tmp_path: Path, takes_back: bool) -> None:
+    maker = Maker(tmp_path)
+    await sent_and_lost(maker) if takes_back else maker.recovery_key("old sheet", proven=False)
+    changing(maker, reported_recovery_keys=[{"escrow_id": "k", "label": "Office safe"}],
+             state_note="Not all of it was noted.", recovery_key_change_notes=["Another key stays."])
+
+    result = await maker.make(ask=None if takes_back else maker.answering(False))
+
+    said = " ".join(result["notes"])
+    assert said.count('"Office safe" opens the vault with the new vault key too') == 1
+    assert "Not all of it was noted. Another key stays." in said

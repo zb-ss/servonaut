@@ -751,6 +751,13 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
     return sentences
 
 
+def key_change_notes(changed: Any) -> list[str]:
+    """What else a change of a vault key has to say: what could not be noted, and about its recovery keys."""
+    answer = changed if isinstance(changed, Mapping) else {}
+    notes = (answer.get("state_note"), *(answer.get("recovery_key_change_notes") or ()))
+    return list(dict.fromkeys(str(note) for note in notes if note))
+
+
 def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
     """That recovery keys of a reported identity got the new vault key too, or "" for none.
 
@@ -758,7 +765,17 @@ def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
     chose: it is shown short and cannot close the quotation marks around it.
     """
     rows = [key for key in keys or () if isinstance(key, Mapping)]
-    labels = [f'"{unquoted(shown_text(key.get("label"), "unnamed"))}"' for key in rows]
+    listed = [key for key in rows if not key.get("change_command")]
+    gone = [key for key in rows if key.get("change_command")]
+    return " ".join(filter(None, (_reported_keys_listed(listed, vault), _reported_keys_gone(gone, vault))))
+
+
+def _quoted_labels(rows: list[Mapping[str, Any]]) -> list[str]:
+    return [f'"{unquoted(shown_text(key.get("label"), "unnamed"))}"' for key in rows]
+
+
+def _reported_keys_listed(rows: list[Mapping[str, Any]], vault: str) -> str:
+    labels = _quoted_labels(rows)
     if not labels:
         return ""
     commands = [str(key["remove_command"]) for key in rows if key.get("remove_command")]
@@ -775,6 +792,26 @@ def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
         f"{len(labels)} recovery keys ({among}{', '.join(labels[:3])}) open {vault} with the new vault key "
         "too. They were registered with a vault identity that was reported as lost or stolen; the "
         f"Servonaut service keeps such keys when they are older than the report. {remove}"
+    )
+
+
+def _reported_keys_gone(rows: list[Mapping[str, Any]], vault: str) -> str:
+    """Of keys that got the new vault key and are not listed as such any more: nothing is left to remove."""
+    labels = _quoted_labels(rows)
+    if not labels:
+        return ""
+    change = f"Run {rows[0]['change_command']}."
+    if len(labels) == 1:
+        return (
+            f"The recovery key {labels[0]} got the new vault key too and is not listed any more. It was "
+            "registered with a vault identity that was reported as lost or stolen, and it can open "
+            f"{vault} until the vault key is changed again. {change}"
+        )
+    among = "among them " if len(labels) > 3 else ""
+    return (
+        f"{len(labels)} recovery keys ({among}{', '.join(labels[:3])}) got the new vault key too and are not "
+        "listed any more. They were registered with a vault identity that was reported as lost or stolen, "
+        f"and they can open {vault} until the vault key is changed again. {change}"
     )
 
 
@@ -836,10 +873,7 @@ def rotation_summary(result: Any) -> str:
     sentences += _held_sentences(answer.get("skipped"))
     if reported := reported_recovery_keys_sentence(answer.get("reported_recovery_keys")):
         sentences.append(reported)
-    if answer.get("state_note"):
-        sentences.append(str(answer["state_note"]))
-    sentences += [str(note) for note in answer.get("recovery_key_change_notes") or ()]
-    return " ".join(sentences)
+    return " ".join([*sentences, *key_change_notes(answer)])
 
 
 def _identity_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
@@ -963,7 +997,7 @@ def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
     said += _held_sentences(rows)
     if reported := reported_recovery_keys_sentence(outcome.get("reported_recovery_keys")):
         said.append(reported)
-    return " ".join(said)
+    return " ".join([*said, *key_change_notes(outcome)])
 
 
 def ssh_rotation_failure(result: Any, *, retry: str) -> str:

@@ -730,7 +730,7 @@ async def test_an_admin_given_access_by_a_reported_owner_changes_the_key(tmp_pat
     assert admin.service.requests() == [("POST", "/rotate")]
 
 
-@pytest.mark.parametrize("listed", ["still", "no more", "another"])
+@pytest.mark.parametrize("listed", ["still", "no more", "another", "under another owner before"])
 @pytest.mark.parametrize("arrives", [None, "with the change", "at the last question", "before it"])
 @pytest.mark.asyncio
 async def test_a_report_that_arrives_during_the_key_change_is_said(
@@ -751,6 +751,8 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(
                 admin.service.answer["escrow"] = []
             elif listed == "another":
                 admin.list_another_under(key)
+            else:
+                admin.service.answer["escrow"][0]["owner_identity_id"] = ALICE.identity_id
         return answer
 
     async def confirm(*args: Any) -> None:
@@ -762,12 +764,17 @@ async def test_a_report_that_arrives_during_the_key_change_is_said(
     monkeypatch.setattr(rotation2, "_confirm_left_out", confirm)
     if arrives == "before it":
         admin.service.answer["roster"][0]["status"] = "identity_compromised"
+    if listed == "under another owner before":  # her signature is what counts
+        admin.service.answer["escrow"][0]["owner_identity_id"] = BOB.identity_id
 
     result = await admin.rotate(ask=admin.answering(True))
 
     assert [row["escrow_id"] for row in admin.body()["escrow_grants"]] == [key]
     named = [(row["escrow_id"], row["label"]) for row in result.get("reported_recovery_keys", ())]
     assert named == ([(key, "paper")] if arrives in ("with the change", "at the last question") else [])
+    # A command naming the key by its ID must not reach another one.
+    again = f"`servonaut vault rotate --vault {VAULT}`" if listed in ("no more", "another") else None
+    assert [row.get("change_command") for row in result.get("reported_recovery_keys", ())] == [again] * len(named)
     # What was known before was asked about, and is not said a second time.
     assert [question.recovery.problem for question in admin.asked] == (
         ["owner_compromised"] if arrives == "before it" else [])
