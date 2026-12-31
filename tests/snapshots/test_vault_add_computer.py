@@ -6,7 +6,7 @@ from textual.widgets import Checkbox
 
 from servonaut.screens.vault_add_computer import VaultAddComputerConfirmModal
 from servonaut.services.vault.pins_blob import Conflict
-from tests._async_bounds import focus_arrived, wait_until
+from tests._async_bounds import wait_for_focus
 from tests.snapshots.test_vault_newer_status import _IDS, _SIZES, _picture
 from tests.test_vault_add_computer_screen import _NUMBER, _NewcomerService, _Teams, _asked, _conflicts
 
@@ -50,8 +50,7 @@ def test_approve(screen_snapshot, size) -> None:
     async def shown(app, pilot, screen) -> None:
         app.push_screen(VaultAddComputerConfirmModal(
             _NUMBER, name="build workstation", platform="linux", scrub=str))
-        await wait_until(
-            lambda: isinstance(app.screen, VaultAddComputerConfirmModal) and focus_arrived(app))
+        await wait_for_focus(app, lambda: isinstance(app.screen, VaultAddComputerConfirmModal))
         await pilot.pause()
 
     _show(screen_snapshot, size, shown)

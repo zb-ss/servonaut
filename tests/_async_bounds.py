@@ -170,12 +170,14 @@ def run_within(coroutine: Coroutine[Any, Any, T], seconds: float) -> T:
     return outcome["result"]
 
 
-def focus_arrived(app: App, kind: type[Widget] = Widget) -> bool:
-    """Whether a widget of *kind* has the focus and was told so.
+async def wait_for_focus(app: App, shown: Callable[[], bool], kind: type[Widget] = Widget) -> None:
+    """Wait until *shown* holds, a widget of *kind* has the focus, and that widget has acted on it.
 
-    ``app.focused`` changes first; the widget hears of it a moment later. An
-    input selects its text only then, so text typed or a picture taken in
-    between differs from one run to the next.
+    ``app.focused`` and ``has_focus`` can both be set before the widget handles
+    the message that tells it so. An input selects its text only then, so text
+    filled in or a picture taken in between differs from one run to the next.
     """
-    focused = app.focused
-    return isinstance(focused, kind) and focused.has_focus
+    await wait_until(lambda: shown() and isinstance(app.focused, kind))
+    acted = asyncio.Event()
+    assert app.focused is not None and app.focused.call_later(acted.set)  # handled after what already waits there
+    await asyncio.wait_for(acted.wait(), timeout=STEP_TIMEOUT_SECONDS)
