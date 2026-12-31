@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import base64
 import copy
 import errno
@@ -30,6 +31,7 @@ from servonaut.services.vault import (
     rotation,
     upgrade,
 )
+from servonaut.services.vault.errors import done_before
 from servonaut.services.vault.format_upgrade import StepRefused
 from servonaut.services.vault.formats import ONE
 from servonaut.services.vault.items import VaultItemService
@@ -1301,3 +1303,32 @@ async def test_a_refused_step_leaves_the_service_without_a_single_write(fake_clo
     cause = refused.value.__cause__
     assert isinstance(cause, StepRefused), refused.value
     assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_stop_after_the_upgrade_says_that_the_vault_was_upgraded(fake_cloud):
+    world = World(fake_cloud)
+    vault_id, here = await team(world)
+    send, sent = here.vaults._signed, []
+
+    async def signed(method: str, path: str, payload: Any = None) -> Any:
+        if sent:
+            raise asyncio.CancelledError
+        answer = await send(method, path, payload)
+        if path.endswith("/rotate"):
+            sent.append(path)
+        return answer
+
+    fetch = here.vaults.fetch_vault
+
+    async def fetching(*args: Any, **more: Any) -> Any:
+        if sent:
+            raise asyncio.CancelledError
+        return await fetch(*args, **more)
+
+    here.vaults._signed, here.vaults.fetch_vault = signed, fetching
+    with pytest.raises(asyncio.CancelledError) as stopped:
+        await upgraded(here, vault_id)
+
+    assert is_newer(world, vault_id)
+    assert done_before(stopped.value) == ("The vault was upgraded.",)

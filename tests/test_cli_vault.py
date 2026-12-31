@@ -19,7 +19,7 @@ from servonaut.cli import vault, vault_words
 from servonaut.cli.prompting import StoppedAtQuestion
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.command_service import VaultCommandService
-from servonaut.services.vault.errors import VaultUserError, add_done_before
+from servonaut.services.vault.errors import VaultUserError, add_done_before, say_key_changed
 from servonaut.services.vault.key_change_questions import about_recovery_key
 from servonaut.services.vault.recovery_key_v2 import RecoveryKeyQuestion
 from servonaut.services.vault.team_vault_client import VaultRecoveryUnknown
@@ -3196,6 +3196,17 @@ def test_escrow_remove_stopped_during_the_key_change_says_what_is_left(capsys, m
         _removing(monkeypatch, "--yes", rotate=KeyboardInterrupt())
 
     assert "the vault key is still the old one" in capsys.readouterr().err
+
+
+def test_escrow_remove_stopped_after_the_key_change_does_not_ask_for_another(capsys, monkeypatch) -> None:
+    stopped = KeyboardInterrupt()
+    say_key_changed(stopped, ["The vault key was changed."])
+
+    with pytest.raises(KeyboardInterrupt):
+        _removing(monkeypatch, "--yes", rotate=stopped)
+
+    shown = capsys.readouterr().err
+    assert "still the old one" not in shown and "vault rotate" not in shown
 
 
 @pytest.mark.parametrize("terminal, flags, asked", [

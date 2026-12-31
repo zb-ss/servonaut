@@ -18,10 +18,11 @@ from servonaut.services.api_client import APIError
 
 from . import newer_grants, newer_items, newer_vault, recovery_read, recovery_setup, rotation2, upgrade
 from .chain import VaultRefused
+from .change_record import ChangeRecord, KeyChange, Why
 from .crypto import FINGERPRINT_BYTES, IntegrityError, VaultCryptoError
 from .display import shown_text, terminal_safe, unquoted
 from .errors import (
-    CONTACT_URL, OWN_IDENTITY_REPORTED, VaultUserError, add_done_before, done_before, loggable_failure,
+    CONTACT_URL, KEY_CHANGED, OWN_IDENTITY_REPORTED, VaultUserError, add_done_before, done_before, loggable_failure,
     vault_failure_reason,
 )
 from .format2_state import RotationOwed, clearly_refused
@@ -29,7 +30,6 @@ from .formats import FORMAT_TWO, TWO, recovery_keys_digest, wire_bytes
 from .key_change_questions import KeyChangeAnswer, KeyChangeQuestion, about_giver, about_recovery_key, answer_of
 from .newer_grants import own_identity
 from .owner_tags import listed_tags, own_tag, record_of
-from .recovery_key_admin import Removals
 from .recovery_key_v2 import (
     FoundRecoveryKey,
     RecoveryKeyQuestion,
@@ -56,9 +56,9 @@ from .typed_recovery_key import digest_if_typed
 logger = logging.getLogger(__name__)
 
 #: Changes the vault key: what is asked, the keys whose paper was typed, those turned down,
-#: and where the removals it asks for go.
-KeyChange = Callable[
-    ["KeyChangeAnswer | None", "dict[str, bytes]", "Mapping[str, bytes]", Removals], Awaitable[Mapping[str, Any]]]
+#: and where what it did at the service goes.
+ChangeKey = Callable[
+    ["KeyChangeAnswer | None", "dict[str, bytes]", "Mapping[str, bytes]", ChangeRecord], Awaitable[Mapping[str, Any]]]
 
 _OPEN_ALREADY = "This vault can be opened here already; nothing was done."
 _REPLACED = 'This is the paper of the recovery key "{label}", {what}; it opens nothing any more.'
@@ -98,8 +98,7 @@ _RECOGNISED = "An earlier vault identity of yours was recognised by this recover
 _LISTED_DIFFERENTLY = "The service listed it differently than it used it a moment ago."
 _STOPPED = "the key change stopped unexpectedly"
 _LEFT_OPEN = (
-    "Stopped. The vault was recovered, but its key was not changed yet. Change it with "
-    "`servonaut vault rotate --vault {vault}`."
+    "The vault was recovered, but its key was not changed yet. Change it with `servonaut vault rotate --vault {vault}`."
 )
 _NO_ANSWER = (
     "No answer came to the recovery, so it is not known whether it went through. "
@@ -109,6 +108,14 @@ _STOPPED_MIDWAY = (
     "The vault was recovered. The change of its key was stopped and may not have gone through: run "
     "`servonaut vault rotate --vault {vault}`."
 )
+_WHERE = {
+    KeyChange.NOT_SENT: _LEFT_OPEN, KeyChange.SENT: _STOPPED_MIDWAY,
+    KeyChange.MADE: "The vault was recovered and its key was changed.",
+}
+_REMOVED_AS_ASKED = (
+    'The recovery key "{label}" was removed, because that was asked for before. Its paper opens nothing any more.'
+)
+_ASKED_AGAIN = 'The removal of the recovery key "{label}" was asked for before, so it was asked for again.'
 _ASK_SOMEBODY = (
     "Nothing was sent: somebody has to say what happens to the other recovery keys this computer cannot check "
     "({keys}). Run `servonaut vault escrow recover --vault {vault}` in a terminal."
@@ -196,7 +203,7 @@ def key_change_owed(client: Any, vault: Mapping[str, Any]) -> bool:
 
 
 async def recover(
-    service: Any, vault_id: str, printed: str, *, ask: KeyChangeAnswer | None, key_change: KeyChange,
+    service: Any, vault_id: str, printed: str, *, ask: KeyChangeAnswer | None, key_change: ChangeKey,
 ) -> dict[str, Any]:
     """Recover with the typed key, then change the vault key; *service* is the rotation service."""
     client = service._vaults
@@ -563,48 +570,55 @@ async def _require_granted(client: Any, vault_id: str) -> None:
 
 async def _change_key(
     service: Any, vault_id: str, found: FoundRecoveryKey, typed: dict[str, bytes], declined: Mapping[str, bytes], *,
-    ask: KeyChangeAnswer | None, key_change: KeyChange,
+    ask: KeyChangeAnswer | None, key_change: ChangeKey,
 ) -> dict[str, Any]:
     label = found.recovery.label
     result = Recovered(
         vault_id=vault_id, escrow_id=found.escrow_id, label=label, recovered=True, vault_key_changed=False)
     notes: list[str] = []
-    removals = Removals()  # what the key change asked the service to remove, and what is confirmed
+    record = ChangeRecord()
     if found.problem == "owner_compromised":
         notes.append(rotation2.REPORTED_TYPED_KEY)
     elif not found.recovery.owner_verified and found.problem is None:
         notes.append(_UNKNOWN_OWNER.format(label=f'"{quoted_label(label)}"'))
     other_proof = tag_lost = False
+
+    def stands(said: Iterable[str]) -> list[str]:
+        """What a stop says beside where the vault key stands."""
+        lines = [*said, *_about_typed_key(vault_id, found, record)]
+        advised = record.key is KeyChange.MADE or any(rotation2.DO_NOT_RESET in line for line in lines)
+        if not advised and _paper_may_be_void(service._vaults, vault_id, found, record):
+            lines.append(rotation2.DO_NOT_RESET)
+        return list(dict.fromkeys(line for line in lines if line != KEY_CHANGED))
+
     try:
         case = await _require_an_item_opens(service, vault_id, ask)
         other_proof = _lists_another_proof_key(case, found)
         tag_lost = not _lists_own_tag(case, found)
 
-        changed = await key_change(ask, typed, declined, removals)
+        changed = await key_change(ask, typed, declined, record)
     except KeyboardInterrupt as stop:  # Ctrl-C at one of the questions: the recovery stands
-        again = type(stop)(_LEFT_OPEN.format(vault=terminal_safe(vault_id)))
-        add_done_before(again, _with_reset_advice(done_before(stop), found, removals))
+        again = type(stop)(f"Stopped. {_where_the_key_stands(vault_id, record)}")
+        add_done_before(again, stands(done_before(stop)))
         raise again from None
     except asyncio.CancelledError as stop:  # Ctrl-C while a request was out
-        said = _with_reset_advice(done_before(stop), found, removals)
-        stop.done_before = ()  # type: ignore[attr-defined]
-        add_done_before(stop, [_STOPPED_MIDWAY.format(vault=terminal_safe(vault_id)), *said])
+        stop.done_before = (  # type: ignore[attr-defined]
+            _where_the_key_stands(vault_id, record), *stands(done_before(stop)))
         raise
     except Exception as exc:  # the recovery stands; say what is left to do
         logger.warning("The vault key was not changed after a recovery: %s", type(exc).__name__)
-        changed_again = await _changed_again(service._vaults, vault_id)
         reason = vault_failure_reason(exc)
         if reason == type(exc).__name__:  # never a class name as the reason
             reason = str(exc) if isinstance(exc, VaultStateError) else _STOPPED
+        try:
+            changed_again = await _changed_again(service._vaults, vault_id)
+        except asyncio.CancelledError as stop:
+            add_done_before(stop, [_where_the_key_stands(vault_id, record), *stands([reason])])
+            raise
         result["reason"] = _CHANGED_AGAIN.format(vault=terminal_safe(vault_id)) if changed_again else reason
-        if found.escrow_id in removals.confirmed:
-            notes.append(rotation2.other_keys_removed_note(quoted_label(label), vault_id))
-        elif found.escrow_id in removals.sent:
-            notes.append(rotation2.other_keys_unsure_note(quoted_label(label)))
-        # A removal an earlier run asked for says nothing about the keys listed now, but may still go through.
-        asked_for = found.escrow_id in removals.sent or _noted(
-            False, lambda: _removal_sent(service._vaults, vault_id, found.escrow_id))
-        if asked_for and rotation2.DO_NOT_RESET not in result["reason"]:
+        notes += _about_typed_key(vault_id, found, record)
+        if _paper_may_be_void(service._vaults, vault_id, found, record) and (
+                rotation2.DO_NOT_RESET not in result["reason"]):
             said = result["reason"].rstrip(".")
             result["reason"] = f"{said}. {rotation2.DO_NOT_RESET}"
         # A key change would stop at the first item, or at the new version.
@@ -614,11 +628,12 @@ async def _change_key(
         result["vault_key_changed"] = True
         rotated = dict(changed or {})
         notes.extend(rotated.pop("recovery_key_change_notes", ()))
-        rotated.pop("other_keys_removed", None)
+        if (removal := record.last(found.escrow_id)) is not None and removal.why is Why.ASKED:
+            notes += _about_typed_key(vault_id, found, record)
         result["rotation"] = rotated
-    if removals.confirmed:
-        result["recovery_keys_removed"] = sorted(removals.confirmed)
-    if tag_lost and found.escrow_id not in removals.sent:
+    if gone := record.removed_ids():
+        result["recovery_keys_removed"] = gone
+    if tag_lost and record.last(found.escrow_id) is None:
         notes.append(_TAG_NOT_KEPT)
     notes = [*_noted([], lambda: take_recognised(service._vaults, vault_id)), *notes]
     if other_proof:
@@ -629,12 +644,26 @@ async def _change_key(
     return result
 
 
-def _with_reset_advice(said: Iterable[str], found: FoundRecoveryKey, removals: Removals) -> list[str]:
-    """What a stopped key change said, and not to reset if the typed key itself may be gone."""
-    lines = list(said)
-    if found.escrow_id in removals.sent and rotation2.DO_NOT_RESET not in lines:
-        lines.append(rotation2.DO_NOT_RESET)
-    return lines
+def _where_the_key_stands(vault_id: str, record: ChangeRecord) -> str:
+    return _WHERE[record.key].format(vault=terminal_safe(vault_id))
+
+
+def _about_typed_key(vault_id: str, found: FoundRecoveryKey, record: ChangeRecord) -> list[str]:
+    """What became of the typed key itself, if its removal was asked for in this run."""
+    removal = record.last(found.escrow_id)
+    if removal is None or removal.why is Why.NO_TAG:  # that is said of all such keys
+        return []
+    label = quoted_label(found.recovery.label)
+    if removal.why is Why.OTHER_KEYS:
+        return [rotation2.other_keys_removed_note(label, vault_id) if removal.confirmed
+                else rotation2.other_keys_unsure_note(label)]
+    return [(_REMOVED_AS_ASKED if removal.confirmed else _ASKED_AGAIN).format(label=label)]
+
+
+def _paper_may_be_void(client: Any, vault_id: str, found: FoundRecoveryKey, record: ChangeRecord) -> bool:
+    """Whether the typed key may be gone, also by a removal an earlier run asked for."""
+    return record.last(found.escrow_id) is not None or _noted(
+        False, lambda: _removal_sent(client, vault_id, found.escrow_id))
 
 
 def _removal_sent(client: Any, vault_id: str, escrow_id: str) -> bool:
@@ -672,7 +701,8 @@ async def _changed_again(client: Any, vault_id: str) -> bool:
         return False
     try:
         vault = await client.fetch_vault(vault_id)
-    except (APIError, OSError, VaultStateError):
+    except Exception as exc:  # noqa: BLE001 - the recovery is said with the reason known already
+        logger.info("Whether the vault key was changed again could not be read: %s", type(exc).__name__)
         return False
     current, grant = vault.get("current_version"), vault.get("my_grant")
     held = grant.get("version") if isinstance(grant, Mapping) else None

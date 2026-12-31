@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import TYPE_CHECKING, Any
@@ -31,7 +31,7 @@ from .display import (
     shown_text,
     terminal_safe,
 )
-from .errors import vault_failure_reason
+from .errors import add_done_before, vault_failure_reason
 from .first_recipients import NEW_FOR, new_since
 from .format2_state import clearly_refused
 from .format_upgrade import (
@@ -69,6 +69,7 @@ if TYPE_CHECKING:
     from .rotation import RotationService
 
 _NOT_UPGRADED = "The vault was not upgraded: "
+_UPGRADED = "The vault was upgraded."
 _MEMBER_ROLES = frozenset({"member", "admin", "owner"})
 _MANAGER_ROLES = frozenset({"owner", "admin"})
 _REPORTED = "compromised"
@@ -668,7 +669,11 @@ async def _send(service: RotationService, read: _Read, send: UpgradeSend, sent: 
         if clearly_refused(exc.status, exc.code):  # a clear no: nothing was upgraded
             _put_back(client, vault_id, had, _NOT_UPGRADED + vault_failure_reason(exc), exc)
         raise
-    unnoted = await rotation2._settle_after(run, made.facts, [])
+    try:
+        unnoted = await rotation2._settle_after(run, made.facts, [])
+    except BaseException as exc:  # stopped by the person: the upgrade stands
+        add_done_before(exc, [_UPGRADED])
+        raise
     try:
         client._state.end_refused_removals(vault_id)  # an upgrade removes every recovery key
     except Exception as exc:  # noqa: BLE001 - the upgrade was made

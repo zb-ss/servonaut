@@ -5,7 +5,6 @@ import inspect
 import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -13,6 +12,7 @@ from servonaut.services.api_client import APIError
 
 from .app_update import client_switch
 from .chain import FORMAT_TWO, VerifiedChain
+from .change_record import Removal
 from .display import terminal_safe
 from .errors import CONTACT_URL, VaultUserError, add_done_before, vault_failure_reason
 from .format2_state import removal_refused
@@ -93,20 +93,6 @@ _NO_VAULT = (
 
 class RemovalRefused(VaultUserError):
     """The service clearly said no to a removal; the text is safe to show."""
-
-
-@dataclass
-class Removals:
-    """The recovery keys one run asked the service to remove, by id, however the run ends.
-
-    Kept beside this computer's notes: those can be of an earlier run, and
-    they can fail to be read when they are needed.
-    """
-
-    #: The request was sent and not clearly refused.
-    sent: set[str] = field(default_factory=set)
-    #: The service confirmed it.
-    confirmed: set[str] = field(default_factory=set)
 
 
 def _holds_current(row: Mapping[str, Any], vault: Mapping[str, Any]) -> bool | None:
@@ -311,7 +297,7 @@ async def remove_key(
 
 
 async def send_removal(
-    vaults: Any, vault_id: str, escrow_id: str, *, keys_digest: bytes | None, removals: Removals | None = None,
+    vaults: Any, vault_id: str, escrow_id: str, *, keys_digest: bytes | None, removal: Removal | None = None,
 ) -> str | None:
     """Send the removal and remember it; a sentence if it went through and could not be noted.
 
@@ -319,9 +305,9 @@ async def send_removal(
     that it is made also when this run stops, and with it the public keys the
     removal is for (*keys_digest*, ``None`` if they can't be read): only those are
     removed again unasked.  A clear refusal drops the first note and leaves the
-    key marked to be removed.  *removals* gets what became of it in this run.
+    key marked to be removed.  *removal* gets what became of it.
     """
-    made = Removals() if removals is None else removals
+    removal = Removal(escrow_id, "", "") if removal is None else removal
     path = f"/api/v1/vaults/{vault_id}/escrow/{escrow_id}"
     vaults.refuse_change("DELETE", path)  # what stops here was never sent
     vaults._state.note_removed_as(vault_id, escrow_id, keys_digest)
@@ -332,14 +318,12 @@ async def send_removal(
         owed = vaults._state.removal_rotation_owed(vault_id, user_id)
         earlier = owed is not None and escrow_id in owed.escrow_ids  # an accepted removal still owes its change
         vaults._state.owe_removal_rotation(vault_id, escrow_id, version=chain.head.version, user_id=user_id)
-    asked_before = escrow_id in made.sent
-    made.sent.add(escrow_id)
+    removal.sent = True
     try:
         await vaults._signed("DELETE", path)
     except APIError as exc:
         if removal_refused(exc.status, exc.code):
-            if not asked_before:
-                made.sent.discard(escrow_id)
+            removal.sent = False
             if chain is not None and not earlier:
                 vaults._state.forget_removal_rotation(
                     vault_id, escrow_id, user_id=user_id, status=exc.status, code=exc.code)
@@ -353,7 +337,7 @@ async def send_removal(
     except BaseException as exc:  # stopped while the request was out
         add_done_before(exc, [str(_not_confirmed(vaults, vault_id, escrow_id))])
         raise
-    made.confirmed.add(escrow_id)
+    removal.confirmed = True
     try:
         vaults._state.remember_removed_recovery_key(vault_id, escrow_id, confirmed_on=date.today().isoformat())
     except Exception as exc:  # noqa: BLE001 - the key is removed; only the note is missing

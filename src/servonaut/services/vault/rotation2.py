@@ -32,6 +32,8 @@ from .key_change_questions import (
     about_returned_key,
     answer_of,
 )
+from .change_record import ChangeRecord, KeyChange, Why
+from .format2_state import clearly_refused
 from .newer_vault import own_identity
 from .recovery_line import line_for
 from .recovery_key_v2 import (
@@ -114,22 +116,12 @@ class _Run:
     named_held: set[Any] = field(default_factory=set)
     #: Recovery keys whose printed key was typed: the digests of their public keys.
     typed: dict[str, bytes] = field(default_factory=dict)
-    #: What to say about a removal this computer could not note.
-    unnoted: list[str] = field(default_factory=list)
     #: What to say about recovery keys whose printed key was typed or used.
     key_notes: list[str] = field(default_factory=list)
     #: What the person said about recovery keys; kept across attempts, and there only a no stands.
     answered: dict[RecoveryKeyQuestion, bool] = field(default_factory=dict)
-    #: The keys already removed, by name, for what is said when the change then stops; kept across attempts.
-    removed: list[str] = field(default_factory=list)
-    #: Those removed because they were listed with other keys.
-    other_keys: list[str] = field(default_factory=list)
-    #: The same by name, for what is said when the change then stops; kept across attempts.
-    other_removed: list[str] = field(default_factory=list)
-    #: What is said of kept keys that were taken back; kept across attempts.
-    taken_back: list[str] = field(default_factory=list)
-    #: Every removal asked for, by id; kept across attempts.
-    removals: recovery_key_admin.Removals = field(default_factory=recovery_key_admin.Removals)
+    #: What was done at the service so far; kept across attempts.
+    record: ChangeRecord = field(default_factory=ChangeRecord)
 
     @property
     def vault_id(self) -> str:
@@ -155,8 +147,8 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
-    approved: list[Any], typed: dict[str, bytes], answered: dict[RecoveryKeyQuestion, bool], removed: list[str],
-    other_removed: list[str], taken_back: list[str], removals: recovery_key_admin.Removals, unattended: bool = False,
+    approved: list[Any], typed: dict[str, bytes], answered: dict[RecoveryKeyQuestion, bool],
+    record: ChangeRecord, unattended: bool = False,
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -171,8 +163,7 @@ async def rotate_once(
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
     run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed,
-               answered=answered, removed=removed, other_removed=other_removed, taken_back=taken_back,
-               removals=removals)
+               answered=answered, record=record)
     run.settle()
     _ask_everybody_after_recovery(run)
     if unattended:
@@ -237,13 +228,13 @@ async def rotate_once(
     result: dict[str, Any] = {
         "vault_id": run.vault_id, "version": made.facts.version, "recovery_keys_line": line_for(recovery.seal),
         "first_recipients": met.first}
-    notes = [*run.unnoted, *([unnoted] if unnoted else [])]
+    notes = [*record.unnoted, *([unnoted] if unnoted else [])]
     if notes:
         result["state_note"] = " ".join(dict.fromkeys(notes))
-    if run.taken_back or run.key_notes:
-        result["recovery_key_change_notes"] = list(dict.fromkeys([*run.taken_back, *run.key_notes]))
-    if run.other_keys:
-        result["other_keys_removed"] = list(run.other_keys)
+    key_notes = [*record.taken_back, *run.key_notes, *(
+        other_keys_removed_note(removal.label, run.vault_id) for removal in record.listed_with_other_keys())]
+    if key_notes:
+        result["recovery_key_change_notes"] = list(dict.fromkeys(key_notes))
     if waiting:
         result["pending"] = waiting
     if left_out:
@@ -501,8 +492,7 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
             await _remove_other_keys(run, escrow_id, keys_digest)
         else:
             row = record_of(run.vault.get("escrow") or (), escrow_id)
-            await _remove(run, escrow_id, keys_digest)
-            run.removed.append(describe(row or {"escrow_id": escrow_id}))
+            await _remove(run, escrow_id, keys_digest, describe(row or {"escrow_id": escrow_id}))
         await run.reread()
         run.settle()
         if _listed(run, escrow_id):
@@ -562,9 +552,9 @@ async def _remove_untagged(run: _Run) -> None:
         sentence = recovery_setup.kept_sentence(case, escrow_id)
         label = listed_label(run.vault, escrow_id)
         run.client._state.throw_away_recovery_key(run.vault_id, escrow_id)
-        run.taken_back.append(sentence)  # before the request: it is said however this ends
-        await _remove(run, escrow_id, _digest_listed(run, escrow_id))
-        run.other_removed.append(f'the recovery key "{label}"')
+        run.record.taken_back.append(sentence)  # before the request: it is said however this ends
+        await _remove(
+            run, escrow_id, _digest_listed(run, escrow_id), f'the recovery key "{label}"', Why.NO_TAG)
         await run.reread()
         run.settle()
 
@@ -610,12 +600,15 @@ async def _decide(run: _Run, question: RecoveryKeyQuestion) -> bool:
     raise VaultRotationBlockedError(f"{_NOT_CHANGED}{shown.lines[0]} Nothing was decided about it.")
 
 
-async def _remove(run: _Run, escrow_id: str, keys_digest: bytes | None) -> None:
+async def _remove(
+    run: _Run, escrow_id: str, keys_digest: bytes | None, named: str, why: Why = Why.ASKED,
+) -> None:
     """Remove a key, meant with the public keys of *keys_digest*; the vault was read just before."""
     recovery_key_admin.require_opens_here(run.client, run.vault)
+    removal = run.record.removal(escrow_id, named, listed_label(run.vault, escrow_id), why)
     try:
         unnoted = await recovery_key_admin.send_removal(
-            run.client, run.vault_id, escrow_id, keys_digest=keys_digest, removals=run.removals)
+            run.client, run.vault_id, escrow_id, keys_digest=keys_digest, removal=removal)
     except recovery_key_admin.RemovalRefused as exc:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}{exc}") from exc
     except APIError as exc:
@@ -623,22 +616,19 @@ async def _remove(run: _Run, escrow_id: str, keys_digest: bytes | None) -> None:
             f"{_NOT_CHANGED}a recovery key could not be removed. Remove it with "
             f"{remove_command(run.vault, escrow_id)}.") from exc
     if unnoted:
-        run.unnoted.append(unnoted)
+        run.record.unnoted.append(unnoted)
 
 
 async def _remove_other_keys(run: _Run, escrow_id: str, keys_digest: bytes | None) -> None:
     """Remove a key that is listed with other keys than the printed ones."""
     label = listed_label(run.vault, escrow_id)
     try:
-        await _remove(run, escrow_id, keys_digest)
+        await _remove(run, escrow_id, keys_digest, f'the recovery key "{label}"', Why.OTHER_KEYS)
     except VaultRotationBlockedError as exc:
         if not isinstance(exc.__cause__, recovery_key_admin.RemovalRefused):
             raise
         raise OtherKeysNotRemovedError(
             f"{_OTHER_KEYS_STAY.format(label=label, vault=terminal_safe(run.vault_id))} {DO_NOT_RESET}") from exc
-    run.other_keys.append(escrow_id)
-    run.other_removed.append(f'the recovery key "{label}"')
-    run.key_notes.append(other_keys_removed_note(label, run.vault_id))
 
 
 def listed_label(vault: Mapping[str, Any], escrow_id: str) -> str:
@@ -739,11 +729,18 @@ async def _send(run: _Run, body: dict[str, Any], record_hash: bytes, named: tupl
             record_hash=base64.b64encode(record_hash).decode(),
             sealed_ids=[row["escrow_id"] for row in body["escrow_grants"]])
     run.client._state.mark_kept_keys_sent(run.vault_id, [row["escrow_id"] for row in body["escrow_grants"]])
+
+    async def send() -> Any:
+        run.record.key = KeyChange.SENT
+        return await run.client._signed("POST", f"/api/v1/vaults/{run.vault_id}/rotate", body)
+
     try:
         await run.client.send_key_change(
-            run.vault_id, body["version"]["version"], record_hash,
-            lambda: run.client._signed("POST", f"/api/v1/vaults/{run.vault_id}/rotate", body), named=named)
+            run.vault_id, body["version"]["version"], record_hash, send, named=named)
+        run.record.key = KeyChange.MADE
     except APIError as exc:
+        if clearly_refused(exc.status, exc.code):
+            run.record.key = KeyChange.NOT_SENT
         refusal = _coverage_refusal(run.vault, exc)
         if refusal is None:
             raise

@@ -327,7 +327,7 @@ async def test_one_who_is_not_the_owner_has_no_half_made_keys_to_settle(tmp_path
     maker.service.answer["my_role"] = "admin"
     maker.service.answer["roster"][0]["role"] = "admin"
 
-    assert await recovery_setup._settle(maker.client, VAULT, None, maker.rotate) == ([], [])
+    assert await recovery_setup._settle(maker.client, VAULT, None, maker.rotate, []) == ([], [])
 
 
 def grant_run(maker: Maker, second: BaseException | None) -> Any:

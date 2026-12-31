@@ -22,7 +22,7 @@ from servonaut.services.vault.recovery_use import Recovered
 from servonaut.services.vault.rotation2 import DO_NOT_RESET
 
 from tests.services.vault.fake_state import no_reset
-from test_formats import BOB
+from test_formats import ALICE, BOB
 from test_newer_grants import keyed
 from test_newer_rotation import VAULT
 from test_recovery_owner_tag import sent_and_lost
@@ -88,6 +88,15 @@ async def _recovery_with_another_listed(path: Path) -> Run:
     return owner, owner.key, lambda: owner.recover(ask=_no)
 
 
+async def _recovery_with_a_removal_left(path: Path) -> Run:
+    """An earlier run asked for the removal of the typed key and stopped; the very same key is listed."""
+    owner = Loser(path)
+    await owner.lose()
+    owner.state.note_removed_as(VAULT, owner.key, listed_digests(owner.keys())[owner.key])
+    owner.state.owe_removal_rotation(VAULT, owner.key, version=1, user_id=ALICE.user_id)
+    return owner, owner.key, lambda: owner.recover(ask=_no)
+
+
 def _oops() -> APIError:
     return APIError(status=500, code="server_error", message="oops")
 
@@ -117,58 +126,148 @@ def _said(outcome: Any) -> str:
     return " ".join(texts)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure, answer_lost", [
-    (asyncio.CancelledError, False), (asyncio.CancelledError, True),  # Ctrl-C while a request is out
-    (_oops, False), (_oops, True),
-    (lambda: APIError(status=409, code="version_conflict", message="changed"), False),
-    (lambda: APIError(status=403, code="forbidden", message="no"), False),
-], ids=["ctrl-c", "ctrl-c, answer lost", "error", "error, answer lost", "conflict", "refusal"])
-@pytest.mark.parametrize("prepare", [
+class Watched:
+    """What the service did for a run: every change it made, and whether the run got the answer."""
+
+    def __init__(self, maker: Maker, prepare: Any, key: str) -> None:
+        self.maker, self.prepare, self.key = maker, prepare, key
+        self.name = next(row["label"] for row in maker.keys() if row["escrow_id"] == key)
+        self.send = maker.service.request_signed
+        self.sent: list[tuple[str, str]] = []
+        self.made: dict[str, bool] = {}
+        maker.service.request_signed = self.request
+
+    async def request(self, method: str, path: str, **kwargs: Any) -> Any:
+        number = len(self.sent)
+        self.sent.append((method, path.rsplit(VAULT, 1)[-1]))
+        self.before(number, method)
+        answer = await self.send(method, path, **kwargs)
+        change = path.rsplit("/", 1)[-1] if method != "GET" else ""
+        if method == "DELETE" or change in ("recover", "rotate", "grants"):
+            self.made[change] = False
+            self.after(number, method)
+            self.made[change] = True
+        else:
+            self.after(number, method)
+        return answer
+
+    def before(self, number: int, method: str) -> None:
+        """Fail here, and the request never went out."""
+
+    def after(self, number: int, method: str) -> None:
+        """Fail here, and only its answer is lost."""
+
+    async def outcome(self, run: Callable[[], Awaitable[Any]]) -> Any:
+        try:
+            return await run()
+        except (Exception, asyncio.CancelledError, KeyboardInterrupt) as exc:  # noqa: BLE001 - what it says is judged
+            return exc
+
+    def wrong(self, outcome: Any) -> list[str]:
+        """What is hidden, or said and not so."""
+        said, made, key = _said(outcome), self.made, self.key
+        finished = isinstance(outcome, dict)
+        reported = finished and key in outcome.get("recovery_keys_removed", ())
+        named = key[:8] in said or f'"{self.name}"' in said or reported
+        gone = key not in [row["escrow_id"] for row in self.maker.keys()]
+        changed = made.get("rotate") or finished and outcome.get("vault_key_changed")
+        other_keys = "other keys than the ones on your paper" in said
+        found = []
+
+        def judge(problem: str, is_so: Any) -> None:
+            if is_so:
+                found.append(f"{problem}: made {made}, sent {len(self.sent)}: {type(outcome).__name__}: {said}")
+
+        # A finished key change did what the person said about this very key.
+        judge("removal not named", key in made and not named and not (self.prepare is _key_change and finished))
+        judge("still listed", not gone and (reported or CERTAIN.search(said)))
+        judge("called removed without an answer", made.get(key) is False and (reported or CERTAIN.search(said)))
+        judge("new key hidden", made.get("grants") and self.prepare in _MAKES_A_KEY and not (
+            finished or done_before(outcome) or "Keep the printed key" in said))
+        judge("recovery hidden", "recover" in made and not isinstance(outcome, Recovered) and (
+            "vault was recovered" not in said and (made["recover"] or "not known whether it went through" not in said)))
+        judge("key change hidden", made.get("rotate") and not finished and "key was changed" not in said)
+        judge("key change hidden", made.get("rotate") and isinstance(outcome, Recovered) and not changed)
+        judge("key change asked for again", made.get("rotate") and "vault rotate" in said)
+        judge("key change made up", "rotate" not in made and re.search(r"key was changed\b", said))
+        judge("other keys made up", other_keys and self.prepare is not _recovery_with_another_listed)
+        if self.prepare is _recovery_with_another_listed and key in made:
+            judge("other keys not said", not other_keys)
+        if self.prepare in (_recovery_with_another_listed, _recovery_with_a_removal_left) and key in made:
+            judge("reset not advised against", "rotate" not in made and DO_NOT_RESET not in said)
+        return found
+
+
+_MAKES_A_KEY = (_new_key, _new_key_after_a_lost_grant)
+_ALL = (
     _new_key, _new_key_after_a_lost_grant, _later_run, _key_change, _key_change_after_a_lost_grant, _removal,
-    _recovery, _recovery_with_another_listed,
-], ids=lambda made: made.__name__.strip("_"))
-async def test_a_run_that_stops_anywhere_is_honest_about_removed_keys(
+    _recovery, _recovery_with_another_listed, _recovery_with_a_removal_left,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure, answer_lost, removal_lost", [
+    (asyncio.CancelledError, False, False), (asyncio.CancelledError, True, False),  # Ctrl-C while a request is out
+    (asyncio.CancelledError, False, True),
+    (_oops, False, False), (_oops, True, False),
+    (lambda: APIError(status=409, code="version_conflict", message="changed"), False, False),
+    (lambda: APIError(status=403, code="forbidden", message="no"), False, False),
+], ids=["ctrl-c", "ctrl-c, answer lost", "ctrl-c after a removal without an answer", "error", "error, answer lost",
+        "conflict", "refusal"])
+@pytest.mark.parametrize("prepare", _ALL, ids=lambda made: made.__name__.strip("_"))
+async def test_a_run_that_stops_anywhere_says_what_was_done_and_no_more(
     tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]], failure: Callable[[], BaseException],
-    answer_lost: bool,
+    answer_lost: bool, removal_lost: bool,
 ) -> None:
     wrong: list[str] = []
     for stop_at in range(MOST):
         maker, key, run = await prepare(tmp_path / str(stop_at))
-        name = next(row["label"] for row in maker.keys() if row["escrow_id"] == key)
-        send, sent = maker.service.request_signed, []
+        watched = Watched(maker, prepare, key)
 
-        async def request(method: str, path: str, **kwargs: Any) -> Any:
-            sent.append((method, path.rsplit(VAULT, 1)[-1]))
-            if len(sent) - 1 != stop_at:
-                return await send(method, path, **kwargs)
-            if answer_lost:
-                await send(method, path, **kwargs)
-            raise failure()
+        def before(number: int, _method: str) -> None:
+            if number == stop_at and not answer_lost:
+                raise failure()
 
-        maker.service.request_signed = request
-        try:
-            outcome = await run()
-        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - what it says is judged
-            outcome = exc
-        said, gone = _said(outcome), key not in [row["escrow_id"] for row in maker.keys()]
-        reported = isinstance(outcome, dict) and key in outcome.get("recovery_keys_removed", ())
-        at = f"{stop_at} {sent[stop_at] if len(sent) > stop_at else 'not stopped'}: {type(outcome).__name__}: {said}"
-        # A finished key change did what the person said about this very key.
-        as_told = prepare is _key_change and isinstance(outcome, dict)
-        if gone and not as_told and key[:8] not in said and f'"{name}"' not in said and not reported:
-            wrong.append(f"not named: {at}")
-        if not gone and (reported or CERTAIN.search(said)):
-            wrong.append(f"still listed: {at}")
-        if any(path.endswith("/recover") for _method, path in sent) and not isinstance(outcome, Recovered) and (
-                "vault was recovered" not in said and "not known whether it went through" not in said
-                and failure in (asyncio.CancelledError, _oops)):
-            wrong.append(f"recovery hidden: {at}")
-        if len(sent) <= stop_at:
-            assert ("DELETE", f"/escrow/{key}") in sent, "nothing stopped this run, and it removed nothing"
+        def after(number: int, method: str) -> None:
+            if number == stop_at and answer_lost:
+                raise failure()
+            if method == "DELETE" and removal_lost:
+                raise _oops()
+
+        watched.before, watched.after = before, after
+        outcome = await watched.outcome(run)
+        wrong += [f"{stop_at}, {found}" for found in watched.wrong(outcome)]
+        if len(watched.sent) <= stop_at:
+            assert ("DELETE", f"/escrow/{key}") in watched.sent, "nothing stopped this run, and it removed nothing"
             break
     else:
         pytest.fail("the run sends more requests than this test stops at")
+    assert not wrong, "\n".join(wrong)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prepare", [one for one in _ALL if one not in (_later_run, _removal)],
+                         ids=lambda made: made.__name__.strip("_"))
+async def test_a_run_that_stops_at_any_question_says_what_was_done_and_no_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: Callable[[Path], Awaitable[Run]],
+) -> None:
+    wrong: list[str] = []
+    answer = _no
+    for stop_at in range(MOST):
+        maker, key, run = await prepare(tmp_path / str(stop_at))
+        watched, asked = Watched(maker, prepare, key), []
+
+        def ask(question: Any) -> bool:
+            asked.append(question)
+            if len(asked) - 1 == stop_at:
+                raise KeyboardInterrupt
+            return answer(question)
+
+        monkeypatch.setattr(sys.modules[__name__], "_no", ask)
+        outcome = await watched.outcome(run)
+        wrong += [f"{stop_at}, {found}" for found in watched.wrong(outcome)]
+        if len(asked) <= stop_at:
+            break
     assert not wrong, "\n".join(wrong)
 
 
@@ -260,6 +359,7 @@ def _again(prepare: Any, maker: Any, ask: Any) -> Awaitable[Any]:
     (_new_key, False), (_new_key_after_a_lost_grant, False), (_later_run, True), (_key_change, True),
     (_key_change_after_a_lost_grant, False), (_removal, True), (_recovery, False), (_recovery, True),
     (_recovery_with_another_listed, False), (_recovery_with_another_listed, True),
+    (_recovery_with_a_removal_left, True),
 ], ids=lambda value: ("once", "from then on")[value] if isinstance(value, bool) else value.__name__.strip("_"))
 async def test_notes_that_cannot_be_read_hide_nothing_that_was_done(
     tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]], lasting: bool, lost: bool,
@@ -269,58 +369,27 @@ async def test_notes_that_cannot_be_read_hide_nothing_that_was_done(
     to_try = [-1]  # the first run fails nowhere: it finds the places
     for fail_at in to_try:
         maker, key, run = await prepare(tmp_path / str(fail_at + 1))
-        name = next(row["label"] for row in maker.keys() if row["escrow_id"] == key)
-        done, reads = _failing_notes(maker, fail_at, lasting, lost)
-        try:
-            outcome = await run()
-        except Exception as exc:  # noqa: BLE001 - what it says is judged
-            outcome = exc
+        watched, load, reads = Watched(maker, prepare, key), maker.state.load, []
+
+        def after(_number: int, method: str) -> None:
+            if method == "DELETE" and lost:
+                raise _oops()
+
+        def loading() -> Any:
+            if watched.made:
+                reads.append(_place())
+                if len(reads) - 1 == fail_at or lasting and 0 <= fail_at < len(reads):
+                    raise LocalStateError("the notes can't be read")
+            return load()
+
+        watched.after, maker.state.load = after, loading
+        outcome = await watched.outcome(run)
         if fail_at < 0:
             to_try += [at for at, place in enumerate(reads) if place not in reads[:at]]
-            assert key in done or "recover" in done, "nothing was changed, so nothing can be hidden"
-        said = _said(outcome)
-        at = f"{fail_at} after {done} in {reads[fail_at] if fail_at < len(reads) else None}: " \
-             f"{type(outcome).__name__}: {said}"
-        if key in done and prepare is not _key_change and key[:8] not in said and f'"{name}"' not in said and not (
-                isinstance(outcome, dict) and key in outcome.get("recovery_keys_removed", ())):
-            wrong.append(f"removal not named: {at}")
-        if key in done and lost and (CERTAIN.search(said) or key in getattr(outcome, "get", dict().get)(
-                "recovery_keys_removed", ())):
-            wrong.append(f"called removed without an answer: {at}")
-        if key in done and prepare is _recovery_with_another_listed and (
-                "rotate" not in done and DO_NOT_RESET not in said
-                or "other keys than the ones on your paper" not in said):
-            wrong.append(f"what the typed key needs is not said: {at}")
-        if "grants" in done and not isinstance(outcome, dict):
-            wrong.append(f"new key hidden: {at}")
-        if "recover" in done and not isinstance(outcome, Recovered):
-            wrong.append(f"recovery hidden: {at}")
-        if "rotate" in done and isinstance(outcome, Exception) and "vault key was changed" not in said:
-            wrong.append(f"key change hidden: {at}")
+            assert watched.made, "nothing was changed, so nothing can be hidden"
+        place = reads[fail_at] if fail_at < len(reads) else None
+        wrong += [f"{fail_at} in {place}, {found}" for found in watched.wrong(outcome)]
     assert not wrong, "\n".join(wrong)
-
-
-def _failing_notes(maker: Maker, fail_at: int, lasting: bool, lost: bool) -> tuple[list[str], list[str]]:
-    """The *fail_at*-th read after the first change fails; what was changed, and which code read."""
-    send, load, done, reads = maker.service.request_signed, maker.state.load, [], []
-
-    async def request(method: str, path: str, **kwargs: Any) -> Any:
-        answer = await send(method, path, **kwargs)
-        if method == "DELETE" or path.endswith(("/recover", "/rotate", f"{VAULT}/grants")):
-            done.append(path.rsplit("/", 1)[-1])
-        if method == "DELETE" and lost:
-            raise _oops()
-        return answer
-
-    def loading() -> Any:
-        if done:
-            reads.append(_place())
-            if len(reads) - 1 == fail_at or lasting and 0 <= fail_at < len(reads):
-                raise LocalStateError("the notes can't be read")
-        return load()
-
-    maker.service.request_signed, maker.state.load = request, loading
-    return done, reads
 
 
 def _place() -> str:

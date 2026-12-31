@@ -67,7 +67,7 @@ from servonaut.services.vault.display import (
 from servonaut.services.vault.errors import (
     UNBIND_NOT_AVAILABLE, DeviceReportError, HostKeysNeeded, VaultAppUpdateNeeded, VaultDeviceRejected,
     VaultDuplicateKey, VaultKeyInUse, VaultUserError,
-    done_before, vault_failure_reason,
+    done_before, key_was_changed, vault_failure_reason,
     CONTACT_URL,
     NOT_CONFIRMED_YET,
 )
@@ -1224,8 +1224,9 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
         print(f"{still_old}: {vault_failure_reason(exc)}", file=sys.stderr)
         print(repeat, file=sys.stderr)
         return _EXIT_ERROR
-    except BaseException:
-        print(f"{still_old}. {repeat}", file=sys.stderr)
+    except BaseException as exc:
+        if not key_was_changed(exc):
+            print(f"{still_old}. {repeat}", file=sys.stderr)
         raise
     if output:
         _print_json({**removed, "vault_key_changed": True, "rotation": rotated})

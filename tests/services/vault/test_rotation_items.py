@@ -31,6 +31,7 @@ from servonaut.services.vault.identity_review import IdentityReview
 from servonaut.services.vault.recovery_keys import keys_of_reported_identities
 from servonaut.services.vault.reported_holder import reported_identity_ids
 from servonaut.services.vault.items import CONFIG_KEY_ID_LABEL, VaultItemService
+from servonaut.services.vault.local_state import LocalStateError
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.rotation import RotationService, _ReadWaits
 from tests.services.vault.fake_state import FakeState
@@ -403,6 +404,23 @@ async def test_a_vault_that_changed_meanwhile_is_tried_once_more_and_then_said_p
         assert vault_failure_reason(stopped.value).startswith("the vault changed at the same moment")
     assert len(attempts) == 2
     assert len(service.rotations) == int(rotated)
+
+
+@pytest.mark.asyncio
+async def test_a_change_that_was_made_is_reported_though_the_notes_cannot_be_read_after_it(monkeypatch) -> None:
+    service = _Service([_item(MEMBER)])
+    due = service.client.key_change_due
+
+    def unreadable(vault_id: str) -> bool:
+        if service.rotations:
+            raise LocalStateError("the notes can't be read")
+        return due(vault_id)
+
+    monkeypatch.setattr(service.client, "key_change_due", unreadable)
+
+    done = await service.rotation.rotate(VAULT_ID)
+
+    assert done["current_version"] == 2 and len(service.rotations) == 1
 
 
 @pytest.mark.asyncio

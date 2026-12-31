@@ -19,7 +19,9 @@ from servonaut.services.api_client import APIError
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VerifiedChain, VerifiedRecoveryKey
 from .display import first_recipients_sentence, terminal_safe
-from .errors import CONTACT_URL, VaultUserError, add_done_before, vault_failure_reason
+from .errors import (
+    CONTACT_URL, VaultUserError, add_done_before, key_was_changed, say_key_changed, vault_failure_reason,
+)
 from .format2_state import clearly_refused
 from .formats import TWO, is_label, recovery_keys_digest
 from .key_change_questions import KeyChangeAnswer, about_recovery_key, answer_of
@@ -41,7 +43,7 @@ from .recovery_key_v2 import (
 from .recovery_keys import ShownRecoveryKey, check_label
 from .recovery_line import current_line
 from .removed_keys import another_stays, command_key, describe, excluded_ids, live_keys, short_id
-from .rotation import after_removal
+from .rotation import after_removal, removed_and_changed
 from .team_vault_client import (
     VaultChangedMeanwhileError, VaultRotationBlockedError, VaultStateError, current_identity, require_current_grant,
 )
@@ -376,9 +378,7 @@ def _first_time(changed: Any) -> str:
 
 
 def _removed_and_changed(removed: list[str], changed: Any) -> str:
-    keys = " and ".join(removed)
-    was = "was" if len(removed) == 1 else "were"
-    return f"{keys[0].upper()}{keys[1:]} {was} removed, and the vault key was changed.{_first_time(changed)}"
+    return f"{removed_and_changed(removed)}{_first_time(changed)}"
 
 
 async def _remove_declined(
@@ -411,6 +411,9 @@ async def _remove_declined(
             said.append(_removed_and_changed(removed, await key_change()))
     except BaseException as exc:
         if not removed:
+            raise
+        if key_was_changed(exc):  # stopped after it
+            say_key_changed(exc, [removed_and_changed(removed)])
             raise
         if not isinstance(exc, Exception):  # stopped by the person
             add_done_before(exc, [after_removal(vault_id, removed, None)])
@@ -462,6 +465,9 @@ async def _settle(
                 try:
                     changed = await key_change()
                 except BaseException as exc:  # the paper is thrown away: that must still be said
+                    if key_was_changed(exc):  # stopped after it
+                        say_key_changed(exc, [f"{sentence}{_CHANGE_DONE}"])
+                        raise
                     due = _CHANGE_DUE.format(vault=terminal_safe(vault_id))
                     if not isinstance(exc, Exception):  # stopped by the person
                         add_done_before(exc, [f"{sentence}{due}"])

@@ -690,6 +690,9 @@ def refusal_code(exc: BaseException) -> str | None:
     return None
 
 
+KEY_CHANGED = "The vault key was changed."
+
+
 def done_before(exc: BaseException) -> tuple[str, ...]:
     """What the same run did to the vault before it stopped: it stands, and has to be said too."""
     return tuple(getattr(exc, "done_before", ()))
@@ -698,6 +701,18 @@ def done_before(exc: BaseException) -> tuple[str, ...]:
 def add_done_before(exc: BaseException, said: Iterable[str]) -> None:
     """Note on *exc*, whatever kind it is, what was done earlier than all it says already."""
     exc.done_before = (*said, *done_before(exc))  # type: ignore[attr-defined]
+
+
+def key_was_changed(exc: BaseException) -> bool:
+    """Whether the vault key was changed before *exc* stopped the run."""
+    return bool(getattr(exc, "vault_key_changed", False))
+
+
+def say_key_changed(exc: BaseException, said: Iterable[str]) -> None:
+    """Note on *exc* that the vault key was changed, in the words of *said*."""
+    exc.vault_key_changed = True  # type: ignore[attr-defined]
+    exc.done_before = (  # type: ignore[attr-defined]
+        *said, *(note for note in done_before(exc) if note != KEY_CHANGED))
 
 
 def vault_failure_reason(exc: BaseException) -> str:
