@@ -40,7 +40,7 @@ from servonaut.services.vault.safety_numbers import Numbers
 from servonaut.services.vault.removed_keys import ReturnedKey, short_id
 from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.reported_holder import saved_under_sentence
-from servonaut.services.vault.team_vault_client import key_change_note, VaultRecoveryUnknown
+from servonaut.services.vault.team_vault_client import key_change_note, VaultNoAccessError, VaultRecoveryUnknown
 from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
@@ -2819,7 +2819,7 @@ async def _handle(args: argparse.Namespace) -> int:
     except ClientUpdateRequiredError as exc:
         print(exc.message, file=sys.stderr)
         return _EXIT_ERROR
-    except (PersonalVaultUnopenable, VaultRecoveryUnknown) as exc:
+    except (PersonalVaultUnopenable, VaultRecoveryUnknown, VaultNoAccessError) as exc:
         print(str(exc), file=sys.stderr)
         return _EXIT_ERROR
     except VaultAppUpdateNeeded as exc:

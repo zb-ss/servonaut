@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 
 from ..api_client import LONG_TIMEOUT_SECONDS, APIError
 from ..format2_switch import switch_of
-from . import before_create, crypto
+from . import before_create, crypto, key_holders
 from .identity_map import identities_of
 from .app_update import is_reduced
 from .display import NOT_ELIGIBLE_REASON, own_identity_reported, terminal_safe
@@ -61,6 +61,10 @@ _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 class VaultStateError(crypto.IntegrityError):
     """Raised when a remote vault cannot be safely used."""
+
+
+class VaultNoAccessError(VaultStateError, VaultUserError):
+    """This computer was given no key of the vault; the text says how to get access."""
 
 
 class VaultItemNotTrustedError(VaultStateError):
@@ -1290,7 +1294,9 @@ class TeamVaultClient:
                 fault = VaultChainAheadError if head[0] > current_version else VaultStateError
                 raise fault("vault current version does not match its signed chain")
             try:
-                self._state.record_vault_head(vault_id, head[0], head[1].hex(), checked_against)
+                self._state.record_vault_head(
+                    vault_id, head[0], head[1].hex(), checked_against,
+                    also=key_holders.noting(vault_id, vault, head[0]))
             except VaultHeadMovedError:
                 if last_try:
                     raise
@@ -1419,6 +1425,15 @@ class TeamVaultClient:
         if not self._switch.ready:  # an app that reads the newer format judges such an answer itself
             require_readable(vault)
 
+    def require_access(self, vault: Mapping[str, Any]) -> None:
+        """Say how to get access where the service lists no key of *vault* for this person."""
+        if vault.get("my_grant") is not None:
+            return
+        from .onboarding import no_access_sentence  # imported here: it sits above this module
+
+        if sentence := no_access_sentence(vault, self._switch):
+            raise VaultNoAccessError(sentence)
+
     def open_my_grant(
         self, vault: Mapping[str, Any], identity: Any | None = None, *, for_newer: bool = False,
     ) -> bytes:
@@ -1434,6 +1449,7 @@ class TeamVaultClient:
         # maps, so their local signer anchor is established only here from
         # custody, never from a server-supplied public key.
         self.verify_vault(vault)
+        self.require_access(vault)
         newer = str(vault.get("vault_id")) in self._newer
         chain = self._newer.get(str(vault.get("vault_id")))
         if newer and not (

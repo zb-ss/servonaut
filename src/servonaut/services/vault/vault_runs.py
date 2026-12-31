@@ -20,7 +20,7 @@ from .local_state import LocalStateError
 from .onboarding import escrow_recover_command
 from .start_over import ESCROW, team_state, vault_state
 from .state_lock import StateLockError
-from .team_vault_client import VaultIdentityMissingError
+from .team_vault_client import VaultIdentityMissingError, VaultNoAccessError
 
 # Failures of this sign-in, this computer or its settings: no vault could succeed.
 _EVERY_VAULT_ERRORS = (
@@ -69,6 +69,8 @@ def failed_run(vault: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
     else:
         reason = NO_ANSWER if _got_no_answer(exc) else ""
     run["vault_failed"] = {"kind": loggable_failure(exc), "reason": reason, "retry_helps": not not_verified}
+    if isinstance(exc, VaultNoAccessError):  # the reason says what helps; another run does not
+        run["vault_failed"]["retry_helps"] = False
     if isinstance(exc, APIError) and (exc.status == 429 or exc.status >= 500):
         # The reason already says when to try again.
         run["vault_failed"]["says_when"] = True

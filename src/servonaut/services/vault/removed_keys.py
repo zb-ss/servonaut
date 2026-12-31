@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from .chain import FORMAT_ONE
-from .display import command_word, shown_text, terminal_safe, unquoted
+from .display import command_word, quoted_key_label, shown_text, terminal_safe, unquoted
 from .errors import CONTACT_URL
 
 logger = logging.getLogger(__name__)
@@ -84,7 +84,8 @@ def remove_command(vault: Mapping[str, Any], escrow_id: str) -> str:
 
 def quoted_label(label: object) -> str:
     """A recovery key's label inside quotation marks: short, and unable to close them."""
-    return unquoted(shown_text(label or ""))
+    shown = unquoted(shown_text(label or ""))
+    return quoted_key_label(str(label), shown) if shown else shown
 
 
 def another_stays(escrow_id: str) -> str:

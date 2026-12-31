@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from servonaut.services.api_client import APIError
 
-from . import first_recipients, key_change_items, newer_grants, newer_items, recovery_key_admin
+from . import first_recipients, key_change_items, key_holders, newer_grants, newer_items, recovery_key_admin
 from . import left_out as left_out_holders
 from .chain import FORMAT_TWO, OwnIdentity, TrustedIdentity, VaultRefused, VerifiedChain, VerifiedVersion
 from .crypto import VaultCryptoError
@@ -168,6 +168,8 @@ async def rotate_once(
     if me is None:
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
+    # Compared before anything is sent: a read after the change notes the new holders.
+    gone = key_holders.no_longer_listed(client._state, vault, identity.user_id)
     run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed,
                answered=answered, record=record)
     run.settle()
@@ -262,6 +264,10 @@ async def rotate_once(
         result["unnamed_holders_note"] = unnamed
     if said:
         result["reported_items_note"] = said[0]
+    if gone:
+        result["no_longer_listed"] = gone
+    key_holders.note_change(
+        client._state, run.vault, made.facts.version, [grant.get("recipient_user_id") for grant in grants])
     return result
 
 

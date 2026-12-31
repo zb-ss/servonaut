@@ -554,6 +554,9 @@ def grant_summary(results: Any) -> str:
 
         standing.append(WRONG_SENTENCE)
     standing += [str(run["unnamed_holders_note"]) for run in runs if run.get("unnamed_holders_note")]
+    for run in runs:
+        if gone := no_longer_listed_sentence(run.get("no_longer_listed")):
+            standing.append(f"{_in_vault(run)}{gone}" if len(runs) > 1 else gone)
     standing += [said for run in runs if (said := first_recipients_sentence(run.get("first_recipients")))]
     identity_sentences = _identity_sentences(runs)
     reported = [
@@ -675,7 +678,7 @@ def _update_sentence(rows: Any) -> str:
     if not names:
         return ""
     return (
-        f"No access yet for {', '.join(names)}: their Servonaut is too old for this vault. "
+        f"{_people('No access yet for ', names, ':')} their Servonaut is too old for this vault. "
         "Ask them to update Servonaut, then run this again."
     )
 
@@ -713,6 +716,21 @@ def _named_as_held(row: Any) -> bool:
     return _reason(row) in _HELD_BACK and bool(row.get("name"))
 
 
+def _people(before: str, labels: list[str], after: str) -> str:
+    """A list of people by name inside a sentence, which demo mode exchanges as written.
+
+    The stand-in goes by the name without the address, as the screens show it elsewhere.
+    """
+    names = [label.rsplit(" <", 1)[0] if label.endswith(">") else label for label in labels]
+    return _naming(before, "person", names, labels, after)
+
+
+def quoted_key_label(label: str, shown: str) -> str:
+    """*shown*, to stand between quotation marks: a recovery key's label, which somebody chose."""
+    _naming('"', "key", [label], [shown], '"')
+    return shown
+
+
 def _held_sentences(rows: Any) -> list[str]:
     """Who got no vault key and why, by name."""
     said: dict[tuple[str, str], list[str]] = {}
@@ -720,12 +738,12 @@ def _held_sentences(rows: Any) -> list[str]:
         if isinstance(row, KeyWithheld):
             lead = "The service says it made no grant for" if isinstance(row, ServiceSaid) else "No vault key for"
             said.setdefault((lead, row.words), []).append(shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH))
-    sentences = [f"{lead} {', '.join(names)}: {why}." for (lead, why), names in said.items()]
+    sentences = [f"{_people(f'{lead} ', names, ':')} {why}." for (lead, why), names in said.items()]
     for reason, why in _HELD_BACK.items():
         names = [shown_text(row["name"], limit=NAME_LENGTH + SHOWN_LENGTH) for row in rows or ()
                  if not isinstance(row, KeyWithheld) and _named_as_held(row) and row["reason"] == reason]
         if names:
-            sentences.append(f"No vault key for {', '.join(names)}: {why}.")
+            sentences.append(f"{_people('No vault key for ', names, ':')} {why}.")
     return sentences
 
 
@@ -757,7 +775,8 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             continue
         silent = failure.get("retry_helps") is False or failure.get("says_when") is True
         again = "" if silent else " Run this again to retry it."
-        sentences.append(f"{said}{f': {reason}' if reason else ''}.{again}")
+        stop = "" if reason.endswith(SENTENCE_ENDS) else "."
+        sentences.append(f"{said}{f': {reason}' if reason else ''}{stop}{again}")
     return sentences
 
 
@@ -784,7 +803,13 @@ def reported_recovery_keys_sentence(keys: Any, vault: str = "the vault") -> str:
 
 
 def _quoted_labels(rows: list[Mapping[str, Any]]) -> list[str]:
-    return [f'"{unquoted(shown_text(key.get("label"), "unnamed"))}"' for key in rows]
+    quoted = []
+    for key in rows:
+        shown = unquoted(shown_text(key.get("label"), "unnamed"))
+        if shown_text(key.get("label")):
+            quoted_key_label(str(key["label"]), shown)
+        quoted.append(f'"{shown}"')
+    return quoted
 
 
 def _how_to_remove(rows: list[Mapping[str, Any]]) -> str:
@@ -855,9 +880,62 @@ def first_recipients_sentence(people: Any) -> str:
     rows = [row for row in people or () if isinstance(row, Mapping)]
     if not rows:
         return ""
-    names = ", ".join(map(first_recipient_label, rows[:_FIRST_NAMED]))
+    named = rows[:_FIRST_NAMED]
     more = len(rows) - _FIRST_NAMED
-    return f"For the first time from this computer: {names}{f' and {more} more' if more > 0 else ''}."
+    return _naming(
+        "For the first time from this computer: ", "person",
+        [str(row.get("name") or "") or f"user {row.get('user_id')}" for row in named],
+        [first_recipient_label(row) for row in named], f"{f' and {more} more' if more > 0 else ''}.")
+
+
+#: Words of a built sentence that name somebody, with how to put them together again around other names.
+#: Demo mode replaces them as a whole: a short name or an unusual address can't be picked out afterwards.
+_NAMING: dict[str, tuple[str, str, tuple[str, ...], str]] = {}
+_MAX_NAMING = 500
+
+
+def naming_words() -> list[tuple[str, tuple[str, str, tuple[str, ...], str]]]:
+    """The longest first, so that no list is replaced as part of another."""
+    return sorted(_NAMING.items(), key=lambda item: len(item[0]), reverse=True)
+
+
+def _naming(before: str, kind: str, names: list[str], shown: list[str], after: str = "") -> str:
+    words = f"{before}{', '.join(shown)}{after}"
+    _NAMING[words] = (before, kind, tuple(names), after)
+    while len(_NAMING) > _MAX_NAMING:
+        del _NAMING[next(iter(_NAMING))]
+    return words
+
+
+def _in_vault(run: Mapping[str, Any]) -> str:
+    """``In <the vault>: ``, as ``_quoted_vault`` names it."""
+    vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
+    for key, kind, before in (("team_name", "team", 'In the vault of "'), ("name", "vault", 'In the vault "')):
+        if shown := unquoted(shown_text(vault.get(key) or "")):
+            return _naming(before, kind, [str(vault[key])], [shown], '": ')
+    return "In the vault: "
+
+
+def no_longer_listed_sentence(rows: Any) -> str:
+    """Who held the key when last read here and is not listed any more; empty if nobody."""
+    listed = [row for row in _rows(rows) if isinstance(row, Mapping)]
+    if not listed:
+        return ""
+    names = [
+        str(row.get("display_name") or row.get("name") or "").strip() or str(row.get("email") or "").strip()
+        or f"user {row.get('user_id')}" for row in listed
+    ]
+    said = _naming("gets no new key: ", "person", names, [terminal_safe(member_label(row)) for row in listed])
+    return f"Had access when this computer last read the vault, is no longer listed and {said}."
+
+
+def no_longer_listed_lines(results: Any) -> list[str]:
+    """For each vault of a grant run that has one, the line naming the vault and the people."""
+    return [
+        f"{_in_vault(run)}{line}"
+        for run in _rows(results)
+        if isinstance(run, Mapping) and (line := no_longer_listed_sentence(run.get("no_longer_listed")))
+    ]
 
 
 def rotation_summary(result: Any) -> str:
@@ -897,6 +975,8 @@ def rotation_summary(result: Any) -> str:
     if outdated := _update_sentence(skipped):
         sentences.append(outdated)
     sentences += _held_sentences(skipped)
+    if gone := no_longer_listed_sentence(answer.get("no_longer_listed")):
+        sentences.append(gone)
     if reported := reported_recovery_keys_sentence(answer.get("reported_recovery_keys")):
         sentences.append(reported)
     return " ".join([*sentences, *key_change_notes(answer)])
@@ -993,9 +1073,9 @@ def granted_access_lines(results: Any) -> list[str]:
             lines += [first] if first else []
             continue
         names = [terminal_safe(member_label(member)) for member in members]
-        who = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
-        verb = "now has" if len(names) == 1 else "now have"
-        lines.append(f"{who} {verb} access to {vault_owner_label(run)}.")
+        others = _people("", names[:-1], " and ") if len(names) > 1 else ""
+        last = _people("", names[-1:], f" now {'have' if others else 'has'} access to ")
+        lines.append(f"{others}{last}{vault_owner_label(run)}.")
         lines += [first] if first else []
     return lines
 
@@ -1021,6 +1101,8 @@ def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
     if outdated := _update_sentence(rows):
         said.append(outdated)
     said += _held_sentences(rows)
+    if gone := no_longer_listed_sentence(outcome.get("no_longer_listed")):
+        said.append(gone)
     if reported := reported_recovery_keys_sentence(outcome.get("reported_recovery_keys")):
         said.append(reported)
     return " ".join([*said, *key_change_notes(outcome)])
