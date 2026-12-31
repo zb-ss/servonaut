@@ -32,11 +32,11 @@ def learned_names(app: Any) -> LearnedNames:
 
 
 def _forms(name: object) -> list[str]:
-    """A name as given and as the screens write it: inert, cut and unquoted."""
+    """A name as given and as the screens and sentences write it: inert, cut and unquoted."""
     if not isinstance(name, str) or not name.strip():
         return []
-    shown = shown_text(name, limit=NAME_LENGTH)
-    return list(dict.fromkeys((name, terminal_safe(name), shown, unquoted(shown))))
+    written = (terminal_safe(name), shown_text(name, limit=NAME_LENGTH), shown_text(name))
+    return list(dict.fromkeys((name, *written, *map(unquoted, written))))
 
 
 def learn(app: Any, kind: str, *names: object) -> None:
@@ -106,6 +106,16 @@ def _exchanged_field(redactor: Any, key: str, item: Any, below: str) -> Any:
     return _exchanged(redactor, item, key)
 
 
+def names_exchanged(app: Any, text: str) -> str:
+    """*text* with a stand-in for every name read or said so far, in demo mode.
+
+    Comes before anything else edits *text*: half a name is not found any more.
+    """
+    exchange = getattr(_demo_redactor(app), "redact_learned_names", None)
+    swapped = exchange(text) if exchange is not None else text
+    return swapped if isinstance(swapped, str) else text
+
+
 def vault_text(app: Any, text: str, *, loose: bool = False) -> str:
     """*text* of a vault screen as demo mode may show it.
 
@@ -114,7 +124,7 @@ def vault_text(app: Any, text: str, *, loose: bool = False) -> str:
     redactor = _demo_redactor(app)
     if redactor is None:
         return text
-    text = numbers_masked(text, tr("(hidden)"))
+    text = numbers_masked(names_exchanged(app, text), tr("(hidden)"))
     ids = getattr(redactor, "redact_vault_ids", None)
     if ids is not None:
         swapped = ids(text, loose=loose)

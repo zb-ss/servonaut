@@ -159,7 +159,9 @@ def test_a_notice_is_not_mixed_up_with_an_earlier_one_of_similar_names(earlier: 
 
 @pytest.mark.parametrize("failed", [False, True], ids=["it went on", "it stopped"])
 @pytest.mark.parametrize("person", [("Li", ""), ("Qx", "zed@corp"), ("Zelda O'Quill", "zelda.o'quill@example.org"),
-                                    ("Bo and Kim", ""), ("42", "")], ids=lambda person: person[0])
+                                    ("Bo and Kim", ""), ("42", ""), ("zed@example.org (Zelda Quill)", ""),
+                                    ("https://example.org/z Zelda Quill", ""), ("Zelda Quill 0123456789abcdef", ""),
+                                    ("Zelda Quill thinkbox", "zed@corp")], ids=lambda person: person[0])
 def test_a_finished_sentence_of_the_services_hides_everybody_too(person: tuple[str, str], failed: bool) -> None:
     """Said by the making of a recovery key and by a failure after the key change: only the text reaches a screen."""
     name, email = person
@@ -176,11 +178,22 @@ def test_a_finished_sentence_of_the_services_hides_everybody_too(person: tuple[s
         said = recovery_setup._removed_and_changed(["the paper key"], change)
     assert f"{name} (user 17243)" in said  # real outside demo mode
 
-    shown = scrub_for_demo(app, said)
+    shown = scrub_for_demo(app, _hide_device_name(app, said, "thinkbox"))
 
     assert "For the first time from this computer" in shown and "is no longer listed" in shown
     left = {name, "Kim", "Bo", "Li", "Qx", "Zelda", "Quill", "zed", "corp", "17243", "17244"}
     assert not left & set(re.findall(r"\w+", shown)), shown
+
+
+@pytest.mark.parametrize("label", ["Quill " + "x" * 95, "Quill 'spare' " + "x" * 95, "Quill SHA256:" + "a" * 43],
+                         ids=["cut", "quoted and cut", "fingerprint"])
+def test_a_long_label_of_a_recovery_key_is_hidden_where_a_sentence_cuts_it(label: str) -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    said = recovery_setup._removed_and_changed(
+        ["the paper key"], {"reported_recovery_keys": [{"label": label, "remove_command": "servonaut x"}]})
+    assert "Quill" in said
+
+    assert "Quill" not in scrub_for_demo(app, said)
 
 
 def test_an_address_with_an_apostrophe_is_hidden_whole_and_quotation_marks_stay() -> None:

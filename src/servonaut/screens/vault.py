@@ -39,7 +39,7 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
 from servonaut.utils.vault_demo import (
     learn, learn_create_choices, learn_devices, learn_ids, learn_people, learn_server_choices,
-    learn_team_choices, learn_vaults, stand_in, vault_text, with_stand_ins,
+    learn_team_choices, learn_vaults, names_exchanged, stand_in, vault_text, with_stand_ins,
 )
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -1501,6 +1501,7 @@ def _hide_device_name(app: Any, text: str, device_name: Optional[str]) -> str:
     """
     if device_name and getattr(app, "demo_mode", False):
         redactor = getattr(app, "redaction_service", None)
+        text = names_exchanged(app, text)
         shown = redactor.scrub_stream(device_name) if redactor is not None else device_name
         text = text.replace(shown, tr("this computer"))
         return text.replace(device_name, tr("this computer"))

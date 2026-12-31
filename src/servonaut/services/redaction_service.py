@@ -465,8 +465,11 @@ class RedactionService:
                 longest_first = sorted(names, key=len, reverse=True)
                 # A stand-in is kept as it is, so a second pass changes nothing.
                 kept = "|".join(map(re.escape, sorted(set(fakes), key=len, reverse=True)))
+                # A name with an address or a link in it comes before the rule that keeps those whole.
+                around = [name for name in longest_first if "@" in name or "://" in name]
                 pattern = re.compile(
-                    rf"(?P<keep>{_WHOLE_TOKENS}|(?<![\w-])(?:{kept})(?![\w-]))"
+                    (rf"(?<![\w-])(?:{'|'.join(map(re.escape, around))})(?![\w-])|" if around else "")
+                    + rf"(?P<keep>{_WHOLE_TOKENS}|(?<![\w-])(?:{kept})(?![\w-]))"
                     rf"|(?<![\w-])(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])"
                 )
             self._learned_pattern = (key, pattern)
