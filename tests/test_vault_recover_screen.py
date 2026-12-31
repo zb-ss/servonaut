@@ -275,15 +275,16 @@ async def test_a_key_that_was_not_changed_keeps_its_reason_and_names_the_next_st
 
 
 @pytest.mark.asyncio
-async def test_a_reason_that_says_to_recover_again_names_no_other_next_step() -> None:
+async def test_a_newer_key_of_unknown_origin_is_looked_at_before_anything_else() -> None:
     answer = _unchanged(_TEAM)
-    answer.update(vault_key_changed=None, reason=recovery_use._CHANGED_BY_ANOTHER.format(vault=_TEAM))
+    answer.update(vault_key_changed=None, reason=recovery_use._NEWER_KEY_SHOWN.format(vault=_TEAM))
     del answer["next"]
     app = _StyledVaultHost(_RecoverService(answer=answer))
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await _loaded(app, pilot)
-        said = await _recovered(app, pilot, screen, "Recovered, but it is not known whether your change")
-        assert "Choose Recover this vault again." in said and "Refresh" not in _next(screen)
+        said = await _recovered(app, pilot, screen, "Recovered, but changing the vault key did not finish.")
+        assert "Only if it still doesn't open, choose Recover this vault again." in said
+        assert _next(screen) == "Next: Refresh"
 
 
 @pytest.mark.asyncio

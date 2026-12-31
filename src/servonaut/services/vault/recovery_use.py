@@ -78,11 +78,11 @@ _CHANGED_AGAIN = (
     "Recovered, but the vault key was not changed: it was changed again while you were recovering. Run "
     "`servonaut vault escrow recover --vault {vault}` again. It may ask you about that change."
 )
-#: The same where our own change went out and its answer was lost: only a verified read can tell what became of it.
-_CHANGED_BY_ANOTHER = (
-    "Recovered, but it is not known whether your change of the vault key went through: somebody else changed the key "
-    "while you were recovering. Run `servonaut vault escrow recover --vault {vault}` again. It may ask you about "
-    "that change."
+#: Our own change went out and its answer was lost: only a verified read can tell whose the newer key is.
+_NEWER_KEY_SHOWN = (
+    "The service now shows a newer vault key and no access to it for you. That can be your own change or somebody "
+    "else's, so look at the vault again. Only if it still doesn't open, run "
+    "`servonaut vault escrow recover --vault {vault}` again."
 )
 _NOT_GRANTED = (
     "The service says the vault key was already given to you, but this computer finds no grant that opens the "
@@ -629,21 +629,22 @@ async def _change_key(
             add_done_before(stop, [where, *stands([f"{reason[:1].upper()}{reason[1:].rstrip('.')}."])])
             raise
         unknown = record.key is KeyChange.SENT
-        again = _CHANGED_BY_ANOTHER if unknown else _CHANGED_AGAIN
-        result["reason"] = again.format(vault=terminal_safe(vault_id)) if changed_again else reason
+        result["reason"] = _CHANGED_AGAIN.format(
+            vault=terminal_safe(vault_id)) if changed_again and not unknown else reason
         notes += _about_typed_key(vault_id, found, record)
         if _paper_may_be_void(service._vaults, vault_id, found, record) and (
                 rotation2.DO_NOT_RESET not in result["reason"]):
             said = result["reason"].rstrip(".")
             result["reason"] = f"{said}. {rotation2.DO_NOT_RESET}"
-        if unknown:
+        if unknown:  # no step to take without looking
             result["vault_key_changed"] = None
-        if may_help and not changed_again:
-            if unknown:  # no step to take without looking
+            if may_help or changed_again:
+                look = _NEWER_KEY_SHOWN if changed_again else IF_KEY_NOT_CHANGED
                 said = result["reason"].rstrip(".")
-                result["reason"] = f"{said}. {IF_KEY_NOT_CHANGED.format(vault=terminal_safe(vault_id))}"
-            elif record.key is not KeyChange.OVERTAKEN:  # that reason says what to look at first
-                result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
+                result["reason"] = f"{said}. {look.format(vault=terminal_safe(vault_id))}"
+        elif may_help and not changed_again and record.key is not KeyChange.OVERTAKEN:
+            # Overtaken: that reason says what to look at first.
+            result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
     else:
         result["vault_key_changed"] = True
         rotated = dict(changed or {})
@@ -716,7 +717,7 @@ def _lists_another_proof_key(case: recovery_setup.Case, found: FoundRecoveryKey)
 async def _changed_again(client: Any, vault_id: str) -> bool:
     """Whether the vault key was changed again since the recovery, leaving this person without it.
 
-    The answer is not verified: it is enough to say "run this again", not to say who changed what.
+    The answer is not verified: it says that something newer is shown, not who made it or that ours failed.
     """
     me = own_identity(client)
     accepted = None if me is None else _noted(None, lambda: client._state.recovery_accepted(vault_id, me.user_id))
