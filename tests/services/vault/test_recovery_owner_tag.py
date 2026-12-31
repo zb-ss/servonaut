@@ -599,6 +599,31 @@ async def test_a_key_that_was_sent_the_vault_key_is_looked_at_again_before_it_is
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [False, True], ids=["never sent the vault key", "sent the vault key"])
+async def test_no_key_is_taken_back_while_the_vault_cannot_be_read(tmp_path: Path, sent: bool) -> None:
+    maker = Maker(tmp_path)
+    kept = await (sent_and_lost if sent else kept_unread)(maker)
+    maker.keys()[0]["owner_tags"] = []
+    before, read = len(maker.service.requests()), maker.client.get_vault
+
+    async def unreadable(_vault_id: str) -> Any:
+        raise APIError(status=500, code="server_error", message="oops")
+
+    maker.client.get_vault = unreadable
+    said, had_vault_key = await recovery_setup._take_back(maker.client, VAULT, kept, "Not kept.")
+    maker.client.get_vault = read
+
+    assert maker.service.requests()[before:] == [] and [row["escrow_id"] for row in maker.keys()] == [kept]
+    assert had_vault_key is sent and "It may still be listed: remove it with" in said
+    # It never gets the vault key, and the next change of the vault key removes it first.
+    assert kept in maker.state.removed_recovery_keys(VAULT)
+    assert (owed_removal(maker) is not None) is sent
+    await maker.rotation.rotate(VAULT, ask=maker.answering())
+    assert maker.service.requests()[before:] == [("DELETE", f"/escrow/{kept}"), ("POST", "/rotate")]
+    assert in_new_version(maker) == [] and maker.keys() == []
+
+
+@pytest.mark.asyncio
 async def test_a_setup_whose_key_change_then_fails_still_says_to_throw_the_paper_away(tmp_path: Path) -> None:
     maker = Maker(tmp_path)
     kept = await sent_and_lost(maker)

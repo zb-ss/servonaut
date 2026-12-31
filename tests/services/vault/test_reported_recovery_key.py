@@ -23,7 +23,9 @@ from servonaut.services.vault.recovery_key_admin import remove_key
 from servonaut.services.vault.removed_keys import remove_command
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.rotation import RotationService
-from servonaut.services.vault.team_vault_client import TeamVaultClient, VaultRotationBlockedError
+from servonaut.services.vault.team_vault_client import (
+    TeamVaultClient, VaultChangedMeanwhileError, VaultRotationBlockedError,
+)
 from servonaut.services.vault.items import VaultItemService
 
 from tests.services.vault.fake_state import no_reset
@@ -270,18 +272,47 @@ async def test_a_second_key_stays_when_the_access_ends_after_the_first_removal(t
 
 
 @pytest.mark.asyncio
-async def test_a_no_is_not_for_another_key_listed_under_the_same_id(tmp_path) -> None:
+@pytest.mark.parametrize("public_key", ["another", "the same"])
+async def test_a_no_is_for_the_public_key_that_was_asked_about(tmp_path, monkeypatch, public_key) -> None:
     service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"))
+    now = service.vault["escrow"][1]
+    if public_key == "another":
+        monkeypatch.setattr("test_rotation_items._ESCROW_SECRET", b"\x09" * 32)
     asked = []
 
     def ask(question) -> bool:
         asked.append(question)
-        service.vault["escrow"] = [_escrow(OWNER, "before"), _escrow(OWNER, "now")]
+        service.vault["escrow"] = [_escrow(OWNER, "before"), now]
         return False
 
     await service.rotation.rotate(VAULT_ID, ask=ask)
 
-    assert len(asked) == 1 and service.deletes == [] and _sealed(service) == ["before", "now"]
+    assert len(asked) == 1
+    if public_key == "another":
+        assert service.deletes == [] and _sealed(service) == ["before", "now"]
+    else:
+        assert service.deletes == ["before"] and _sealed(service) == ["now"]
+
+
+@pytest.mark.asyncio
+async def test_a_no_stands_when_the_change_is_tried_again(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"))
+    read, asked = service.client.get_vault, []
+
+    async def changed_once(vault_id):
+        service.client.get_vault = read
+        # Listed under the owner's present identity by then: nothing would be asked about it.
+        service.vault["escrow"][0] = _escrow(OWNER, "before")
+        raise VaultChangedMeanwhileError()
+
+    def ask(question) -> bool:
+        asked.append(question)
+        service.client.get_vault = changed_once
+        return False
+
+    await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert len(asked) == 1 and service.deletes == ["before"] and _sealed(service) == ["now"]
 
 
 @pytest.mark.asyncio

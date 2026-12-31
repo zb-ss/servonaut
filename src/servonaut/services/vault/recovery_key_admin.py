@@ -205,15 +205,14 @@ async def readable_vault(vaults: Any, vault_id: str) -> Mapping[str, Any]:
     return vault
 
 
-def listed_as(vault: Mapping[str, Any], escrow_id: str, *, grants: bool = True) -> tuple[str, ...]:
-    """How a key is listed; empty if it is not.
+def _listed_as(vault: Mapping[str, Any], escrow_id: str) -> tuple[str, ...]:
+    """How a key is listed, whoever gave it the vault key; empty if it is not.
 
-    A decision about a key is for exactly this: another record under the same
-    id is another key.  Without *grants* it is the key alone, whoever gave it
-    the vault key.
+    The yes to a removal is for exactly this: another record under the same id
+    is another key.
     """
     return tuple(sorted(
-        json.dumps({name: value for name, value in row.items() if grants or name not in _GRANT_FIELDS},
+        json.dumps({name: value for name, value in row.items() if name not in _GRANT_FIELDS},
                    sort_keys=True, default=str)
         for row in _standing(vault) if str(row.get("escrow_id")) == escrow_id))
 
@@ -252,7 +251,7 @@ async def remove_key(
     await _require_another_way_in(vaults, vault, reset_waits)
     label = quoted_label(row.get("label"))
     others = _another_stays(vaults, vault, escrow_id)
-    asked_about = listed_as(vault, escrow_id, grants=False)
+    asked_about = _listed_as(vault, escrow_id)
     while True:
         answer = confirm(label, short_id(escrow_id), others)
         if inspect.isawaitable(answer):
@@ -260,7 +259,7 @@ async def remove_key(
         if answer is not True:
             return None
         vault = await readable_vault(vaults, vault_id)
-        if listed_as(vault, escrow_id, grants=False) not in (asked_about, ()):
+        if _listed_as(vault, escrow_id) not in (asked_about, ()):
             raise VaultUserError(_KEY_CHANGED)
         await _require_another_way_in(vaults, vault, reset_waits)
         if not others or _another_stays(vaults, vault, escrow_id):
@@ -313,6 +312,20 @@ async def send_removal(vaults: Any, vault_id: str, escrow_id: str) -> str | None
             raise
         return removal_not_noted(exc, vault_id)
     return None
+
+
+def mark_to_remove(vaults: Any, vault_id: str, escrow_id: str, *, had_vault_key: bool) -> None:
+    """Instead of a removal that must not be sent now: the key is never given the vault key again.
+
+    The next change of the vault key removes it first.  One that may have the
+    vault key makes that change due.
+    """
+    chain = _newer_chain(vaults, vault_id)
+    if had_vault_key and chain is not None:
+        vaults._state.owe_removal_rotation(
+            vault_id, escrow_id, version=chain.head.version,
+            user_id=int(current_identity(vaults._identity_store).user_id))
+    vaults._state.remember_removed_recovery_key(vault_id, escrow_id)
 
 
 async def take_back_unused(vaults: Any, vault_id: str, escrow_id: str) -> bool:

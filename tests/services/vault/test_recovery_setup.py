@@ -307,6 +307,24 @@ async def test_a_no_to_a_half_made_key_is_not_for_another_one_under_the_same_id(
 
 
 @pytest.mark.asyncio
+async def test_a_no_to_a_half_made_key_stands_when_it_is_given_the_vault_key_meanwhile(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    half = maker.recovery_key("old sheet", proven=False)
+    asked = []
+
+    def ask(question: Any) -> bool:
+        asked.append(question)
+        maker.give_vault_key(half)
+        return False
+
+    result = await maker.make(ask=ask)
+
+    assert len(asked) == 1 and maker.changed == 1
+    assert maker.service.requests()[:2] == [("DELETE", f"/escrow/{half}"), ("POST", "/rotate")]
+    assert [row["escrow_id"] for row in maker.keys()] == [result["escrow_id"]]
+
+
+@pytest.mark.asyncio
 async def test_two_half_made_keys_are_removed_with_one_change_of_the_vault_key(tmp_path: Path) -> None:
     maker = Maker(tmp_path)
     keys = [maker.recovery_key(label, proven=False) for label in ("one", "two")]

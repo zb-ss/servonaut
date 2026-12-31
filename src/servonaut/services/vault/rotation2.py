@@ -112,6 +112,8 @@ class _Run:
     unnoted: list[str] = field(default_factory=list)
     #: What to say about recovery keys whose printed key was typed or used.
     key_notes: list[str] = field(default_factory=list)
+    #: The recovery keys the person turned down; kept across attempts.
+    refused: dict[RecoveryKeyQuestion, bool] = field(default_factory=dict)
     #: The keys already removed, by name, for what is said when the change then stops; kept across attempts.
     removed: list[str] = field(default_factory=list)
     #: Those removed because they were listed with other keys.
@@ -145,8 +147,8 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
-    approved: list[Any], typed: dict[str, bytes], removed: list[str], other_removed: list[str], taken_back: list[str],
-    unattended: bool = False,
+    approved: list[Any], typed: dict[str, bytes], refused: dict[RecoveryKeyQuestion, bool], removed: list[str],
+    other_removed: list[str], taken_back: list[str], unattended: bool = False,
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
 
@@ -161,7 +163,7 @@ async def rotate_once(
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
     run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed,
-               removed=removed, other_removed=other_removed, taken_back=taken_back)
+               refused=refused, removed=removed, other_removed=other_removed, taken_back=taken_back)
     run.settle()
     _ask_everybody_after_recovery(run)
     if unattended:
@@ -441,8 +443,8 @@ def kept_unasked(client: Any, vault: Mapping[str, Any], me: OwnIdentity) -> dict
 
 async def _recovery_keys(run: _Run) -> RecoveryRotation:
     """Which keys the new version is sealed to; asks, then removes what has to go."""
-    answers: dict[RecoveryKeyQuestion, bool] = {}
-    decided_on: dict[str, tuple[str, ...]] = {}  # how each key was listed when it was asked about
+    answers = dict(run.refused)
+    put_off: set[str] = set()
     if run.ask is None and (still := noted_still_listed(run.client, run.vault, run.me.user_id)):
         raise VaultRotationBlockedError(
             f"{_NOT_CHANGED}a recovery key that was to be removed is still listed. Remove it with "
@@ -453,7 +455,8 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
         if plan.step is RotationStep.ASK:
             for question in plan.questions:
                 answers[question] = await _decide(run, question)
-                decided_on[question.escrow_id] = recovery_key_admin.listed_as(run.vault, question.escrow_id)
+                if not answers[question]:
+                    run.refused[question] = False
             continue
         if plan.step is RotationStep.ASK_OWNER:
             raise VaultRotationBlockedError(
@@ -468,16 +471,16 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
             if plan.reported_typed and plan.step is RotationStep.ROTATE:
                 run.key_notes.append(REPORTED_TYPED_KEY)
             return plan
-        # One at a time, each on its own read: what was decided holds only for the key as it was listed then.
+        # One at a time, each on its own read, and only if the plan still says so: a no is for the
+        # public keys that were asked about, and another key under the same id is asked about anew.
         escrow_id = _to_remove(plan)[0]
         await run.reread()
         run.settle()
-        if listed := recovery_key_admin.listed_as(run.vault, escrow_id):
-            if decided_on.get(escrow_id, listed) != listed:
-                answers = {question: said for question, said in answers.items() if question.escrow_id != escrow_id}
-                continue
-            if escrow_id not in _to_remove(_plan(run, answers)):
-                continue
+        if _listed(run, escrow_id) and escrow_id not in _to_remove(_plan(run, answers)):
+            if escrow_id in put_off:
+                raise VaultChangedMeanwhileError()
+            put_off.add(escrow_id)
+            continue
         if escrow_id in plan.other_keys:
             await _remove_other_keys(run, escrow_id)
         else:
@@ -486,9 +489,13 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
             run.removed.append(describe(row or {"escrow_id": escrow_id}))
         await run.reread()
         run.settle()
-        if any(str(row.get("escrow_id")) == escrow_id and not row.get("revoked_at")
-               for row in run.vault.get("escrow") or ()):
+        if _listed(run, escrow_id):
             raise VaultChangedMeanwhileError()
+
+
+def _listed(run: _Run, escrow_id: str) -> bool:
+    return any(str(row.get("escrow_id")) == escrow_id and not row.get("revoked_at")
+               for row in run.vault.get("escrow") or ())
 
 
 def _to_remove(plan: RecoveryRotation) -> tuple[str, ...]:
@@ -517,12 +524,16 @@ async def _remove_untagged(run: _Run) -> None:
     from . import recovery_setup  # it reaches back into the key change
 
     handled: set[str] = set()
+    put_off: set[str] = set()
     while gone := [key for key in recovery_setup.untagged_kept(_case(run)) if key not in handled]:
         escrow_id = gone[0]
         await run.reread()
         run.settle()
         case = _case(run)
         if escrow_id not in recovery_setup.untagged_kept(case):
+            if escrow_id in put_off:
+                raise VaultChangedMeanwhileError()
+            put_off.add(escrow_id)
             continue
         recovery_key_admin.require_opens_here(run.client, run.vault)
         handled.add(escrow_id)

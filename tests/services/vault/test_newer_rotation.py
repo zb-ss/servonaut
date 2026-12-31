@@ -113,26 +113,35 @@ class Owner:
         self.rotation = RotationService(self.here.vaults, self.here.items)
         self.state = self.here.vaults._state
         self.asked: list[Any] = []
+        self.made: dict[str, Any] = {}
 
     def recovery_key(self, label: str = "paper", *, proven: bool = True) -> str:
         made = TWO.new_recovery_key(vault_id=VAULT, label=label, owner=ALICE)
         row = {**made.body, "owner_identity_id": ALICE.identity_id, "revoked_at": None, "grant_proof": None}
-        if proven:
-            grant = TWO.seal_recovery_grant(self.team.made.vault_key, self.team.made.facts, made.facts, ALICE)
-            row["grant_proof"] = {
-                "version": 1, "granter_identity_id": ALICE.identity_id,
-                "sealed_key_sha256": b64(crypto.sha256(base64.b64decode(grant["sealed_private_key"]))),
-                "signature": grant["signature"]}
         self.service.answer["escrow"].append(row)
+        self.made[made.facts.escrow_id] = made.facts
+        if proven:
+            self.give_vault_key(made.facts.escrow_id)
         return made.facts.escrow_id
+
+    def give_vault_key(self, key: str) -> None:
+        """The service shows from now on that *key* was given the vault key."""
+        grant = TWO.seal_recovery_grant(self.team.made.vault_key, self.team.made.facts, self.made[key], ALICE)
+        row = next(row for row in self.service.answer["escrow"] if row["escrow_id"] == key)
+        row["grant_proof"] = {
+            "version": 1, "granter_identity_id": ALICE.identity_id,
+            "sealed_key_sha256": b64(crypto.sha256(base64.b64decode(grant["sealed_private_key"]))),
+            "signature": grant["signature"]}
 
     def list_another_under(self, key: str) -> None:
         """From now on the service lists another key, one that has the vault key, under the id of *key*."""
         rows = self.service.answer["escrow"]
+        self.service.answer["escrow"] = []
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(uuid, "uuid4", lambda: uuid.UUID(key))
             self.recovery_key("another paper")
-        self.service.answer["escrow"] = [rows[-1] if row["escrow_id"] == key else row for row in rows[:-1]]
+        (another,) = self.service.answer["escrow"]
+        self.service.answer["escrow"] = [another if row["escrow_id"] == key else row for row in rows]
 
     def lose_access_after(self, method: str) -> None:
         """The person's access ends with the first request of this kind."""
@@ -312,6 +321,31 @@ async def test_a_no_is_not_for_another_key_listed_under_the_same_id(tmp_path: Pa
     assert len(asked) == 1 and owner.service.requests() == [("POST", "/rotate")]
     assert [row["escrow_id"] for row in owner.body()["escrow_grants"]] == [key]
     assert [row["label"] for row in owner.service.answer["escrow"]] == ["another paper"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tried_again", [False, True], ids=["one attempt", "two attempts"])
+async def test_a_no_stands_when_the_key_is_given_the_vault_key_meanwhile(tmp_path: Path, tried_again: bool) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key(proven=False)
+    client, asked = owner.here.vaults, []
+    read = client.get_vault
+
+    async def changed_once(_vault_id: str) -> Any:
+        client.get_vault = read
+        raise VaultChangedMeanwhileError()
+
+    def ask(question: Any) -> bool:
+        asked.append(question)
+        owner.give_vault_key(key)
+        if tried_again:
+            client.get_vault = changed_once
+        return False
+
+    await owner.rotate(ask=ask)
+
+    assert len(asked) == 1 and owner.body()["escrow_grants"] == []
+    assert owner.service.requests() == [("DELETE", f"/escrow/{key}"), ("POST", "/rotate")]
 
 
 async def removed(owner: Owner, key: str) -> Any:
