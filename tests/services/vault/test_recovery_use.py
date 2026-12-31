@@ -173,7 +173,7 @@ async def test_the_paper_of_a_replaced_key_is_called_that(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("after", [False, True], ids=["refused", "answer lost"])
+@pytest.mark.parametrize("after", [False, True], ids=["not made", "answer lost"])
 async def test_a_key_change_that_fails_leaves_the_recovery_and_the_next_run_finishes(
     tmp_path: Path, after: bool,
 ) -> None:
@@ -184,9 +184,11 @@ async def test_a_key_change_that_fails_leaves_the_recovery_and_the_next_run_fini
     first = await owner.recover(ask=says_yes([]))
 
     # A change that went through with a lost answer is found again.
-    assert first["recovered"] is True and first["vault_key_changed"] is after, first
-    if not after:  # the note stays until a newer version is seen
-        assert first["next"] == f"servonaut vault rotate --vault {VAULT}"
+    assert first["recovered"] is True and first["vault_key_changed"] is (True if after else None), first
+    if not after:  # it may still be on its way; the note stays until a newer version is seen
+        assert "next" not in first
+        assert first["reason"].endswith(
+            f"If the vault key was not changed, run `servonaut vault rotate --vault {VAULT}`.")
         assert owner.state.rotation_owed(VAULT, ALICE.user_id) is not None
         owner.service.sent.clear()
         done = await owner.recover(ask=says_yes([]))
@@ -580,6 +582,6 @@ async def test_a_key_removed_after_a_recovery_is_named_when_the_change_stops(tmp
         said = " ".join(done_before(caught.value))
     else:
         done = await owner.recover(ask=lambda _question: False)
-        assert done["vault_key_changed"] is False and done["recovery_keys_removed"] == [other]
+        assert done["vault_key_changed"] is None and done["recovery_keys_removed"] == [other]
         said = done["reason"]
     assert f"(id {short_id(other)}) was already removed" in said, said

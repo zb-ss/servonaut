@@ -102,6 +102,8 @@ class KeyChangePart:
             next_step = self._offer_refresh
         elif any(isinstance(error, VaultKeyChangeSuperseded) for error in stopped_by):
             self._say_key_outcome(reason)
+            if removed:  # that change may still have given the removed key the vault key
+                next_step = self._offer_key_change
         elif isinstance(exc, VaultChangedMeanwhileError):
             twice = tr("The vault key of “{vault}” was not changed: the vault changed while this ran, twice.",
                        vault=name)

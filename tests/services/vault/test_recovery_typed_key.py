@@ -156,7 +156,7 @@ async def test_a_change_that_fails_after_the_removal_says_not_to_reset_the_ident
 
     done = await owner.recover(ask=says_yes([]))
 
-    assert done["vault_key_changed"] is False and done["reason"].endswith(NO_RESET), done
+    assert done["vault_key_changed"] is None and NO_RESET in done["reason"], done
     assert [note for note in done["notes"] if REMOVED in note]
     assert done["recovery_keys_removed"] == [owner.key]
 

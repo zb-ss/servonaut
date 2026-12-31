@@ -25,7 +25,10 @@ class KeyChange(Enum):
     """How far the change of the vault key itself is."""
 
     NOT_SENT = "not_sent"
+    #: It went out, and nobody knows yet whether it was made.
     SENT = "sent"
+    #: It went out and was not made: somebody else changed the vault key meanwhile.
+    OVERTAKEN = "overtaken"
     MADE = "made"
 
 

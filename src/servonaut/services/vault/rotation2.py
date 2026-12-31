@@ -58,6 +58,7 @@ from .roster_pins import IdentityPinChangedError, decode_b64
 from .typed_recovery_key import digest_if_typed
 from .team_vault_client import (
     VaultChangedMeanwhileError,
+    VaultKeyChangeSuperseded,
     VaultRotationBlockedError,
     current_identity,
     is_personal_scope,
@@ -765,6 +766,9 @@ async def _send(run: _Run, body: dict[str, Any], record_hash: bytes, named: tupl
         await run.client.send_key_change(
             run.vault_id, body["version"]["version"], record_hash, send, named=named)
         run.record.made(vault_id=run.vault_id, version=body["version"]["version"])
+    except VaultKeyChangeSuperseded:
+        run.record.key = KeyChange.OVERTAKEN
+        raise
     except APIError as exc:
         if clearly_refused(exc.status, exc.code):
             run.record.key = KeyChange.NOT_SENT

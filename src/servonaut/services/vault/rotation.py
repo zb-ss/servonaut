@@ -37,7 +37,7 @@ from .display import (
 )
 from .change_record import ChangeRecord, KeyChange
 from .errors import (
-    CONTACT_URL, KEY_CHANGED, add_done_before, done_before, note_key_change, say_key_changed,
+    CONTACT_URL, KEY_CHANGED, add_done_before, done_before, key_change_of, note_key_change, say_key_changed,
     vault_failure_reason,
 )
 from .grant_processor import ACCESS_STATUSES, NO_ACCESS_STATUSES, Approval
@@ -65,6 +65,7 @@ from .team_vault_client import (
     VaultChangedMeanwhileError,
     VaultItemNotTrustedError,
     VaultItemSignerNotApproved,
+    VaultKeyChangeSuperseded,
     VaultRotationBlockedError,
     VaultStateError,
     _uuid,
@@ -407,7 +408,13 @@ def after_removal(vault_id: str, removed: Sequence[str], exc: Exception | None) 
     said = f"{keys[0].upper()}{keys[1:]} {'was' if len(removed) == 1 else 'were'} already removed"
     refused = isinstance(exc, VaultRotationBlockedError) or (
         isinstance(exc, APIError) and clearly_refused(exc.status, exc.code))
-    then = "and the vault key still has to be changed" if refused else "and if the vault key was not changed, change it"
+    if key_change_of(exc) is KeyChange.OVERTAKEN:  # nobody can tell which of the two came first
+        them = "it" if len(removed) == 1 else "them"
+        then = f"and that change may still have given {them} the vault key, so change it again"
+    elif refused:
+        then = "and the vault key still has to be changed"
+    else:
+        then = "and if the vault key was not changed, change it"
     reason = "" if exc is None else vault_failure_reason(exc).strip().rstrip(".")
     command = f"`servonaut vault rotate --vault {command_word(vault_id)}`"
     # Such a reason names its own first step; the key change alone would stop there again.
@@ -485,7 +492,7 @@ class RotationService:
                 logger.warning("After the vault key was changed: %s", type(exc).__name__)
                 return self._with_earlier(vault_id, record.result_without(not_noted(exc)))
             names, advice = record.removed_names(), record.paper_may_be_void()
-            note_key_change(exc, record.key)
+            note_key_change(exc, record.key)  # what is said next goes by it
             if not isinstance(exc, Exception):  # stopped by the person
                 if record.key is KeyChange.MADE:
                     say_key_changed(exc, [*record.taken_back, removed_and_changed(names)])
@@ -629,6 +636,9 @@ class RotationService:
             # This client's own findings are never taken from the service.
             result = {key: value for key, value in result.items() if key not in _OWN_FINDINGS} if isinstance(
                 result, Mapping) else {"current_version": new_version}
+        except VaultKeyChangeSuperseded:
+            record.key = KeyChange.OVERTAKEN
+            raise
         except APIError as exc:
             if clearly_refused(exc.status, exc.code):
                 record.key = KeyChange.NOT_SENT

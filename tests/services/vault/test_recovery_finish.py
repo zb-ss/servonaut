@@ -175,7 +175,7 @@ async def test_a_key_change_that_fails_again_is_remembered_on_this_computer_too(
 
     done = await owner.recover(ask=says_yes([]))
 
-    assert done["vault_key_changed"] is False, done
+    assert done["vault_key_changed"] is None, done
     owed = owner.state.rotation_owed(VAULT, ALICE.user_id)
     assert (owed.version, owed.escrow_id) == (2, owner.key)
     assert owner.state.ask_before_access(VAULT) == {"user_id": ALICE.user_id, "confirmed": []}

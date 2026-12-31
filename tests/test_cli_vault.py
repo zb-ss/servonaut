@@ -3219,6 +3219,21 @@ def test_escrow_remove_does_not_guess_what_became_of_the_key_change(capsys, monk
         assert json.loads(shown.out)["vault_key_changed"] is None
 
 
+@pytest.mark.parametrize("flags", [[], ["--json"]], ids=["words", "json"])
+def test_escrow_remove_says_when_somebody_else_was_faster_with_the_key_change(capsys, monkeypatch, flags) -> None:
+    overtaken = VaultUserError("The key was changed by somebody else meanwhile.")
+    note_key_change(overtaken, KeyChange.OVERTAKEN)
+
+    assert _removing(monkeypatch, "--yes", *flags, rotate=overtaken) == (1, ["remove", "rotate"])
+
+    shown = capsys.readouterr()
+    assert "The vault recovery key is removed. The key was changed by somebody else meanwhile." in shown.err
+    assert "still the old one" not in shown.err and "If the vault key was not changed" not in shown.err
+    assert f"Repeat with `servonaut vault rotate --vault {VAULT_ID}`." in shown.err
+    if flags:
+        assert json.loads(shown.out)["vault_key_changed"] is False
+
+
 def test_escrow_remove_stopped_after_the_key_change_does_not_ask_for_another(capsys, monkeypatch) -> None:
     stopped = KeyboardInterrupt()
     say_key_changed(stopped, ["The vault key was changed."])

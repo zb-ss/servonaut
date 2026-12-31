@@ -1221,11 +1221,14 @@ async def _remove_recovery_key(services: Any, args: argparse.Namespace, output: 
         asking = _rotation_questions(output)
         rotated = await _invoke(services, "rotate", vault_id=args.vault, **asking)
     except Exception as exc:
-        unsure = key_change_of(exc) is KeyChange.SENT
+        how_far = key_change_of(exc)
+        unsure = how_far is KeyChange.SENT
         if output:
             _print_json({**removed, "vault_key_changed": None if unsure else False})
         reason = vault_failure_reason(exc)
-        print(f"The vault recovery key is removed. {reason}" if unsure else f"{still_old}: {reason}", file=sys.stderr)
+        # Somebody else may have changed it meanwhile: then it is not the old one either.
+        lead = f"{still_old}:" if how_far is KeyChange.NOT_SENT else "The vault recovery key is removed."
+        print(f"{lead} {reason}", file=sys.stderr)
         print(IF_KEY_NOT_CHANGED.format(vault=vault_id) if unsure else repeat, file=sys.stderr)
         return _EXIT_ERROR
     except BaseException as exc:

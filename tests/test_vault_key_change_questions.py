@@ -441,6 +441,7 @@ _UNKNOWN_OUTCOME = VaultKeyChangeUnknown("It is not known yet whether it went th
     (VaultKeyChangeSuperseded("The key was changed by somebody else meanwhile."), ""),
     (_answer_lost(), "Next: Refresh"),
     (_after_removal(_answer_lost()), "Next: Refresh"),
+    (_after_removal(VaultKeyChangeSuperseded("The key was changed by somebody else")), "Next: Change vault key"),
     (_after_removal(VaultRefused("malformed")), "Next: Change vault key"),
     (VaultRotationBlockedError("The vault key was not changed: an approval is missing."), ""),
 ])

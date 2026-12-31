@@ -111,6 +111,7 @@ _STOPPED_MIDWAY = (
 )
 _WHERE = {
     KeyChange.NOT_SENT: _LEFT_OPEN, KeyChange.SENT: _STOPPED_MIDWAY,
+    KeyChange.OVERTAKEN: "The vault was recovered, and its key was changed by somebody else meanwhile.",
     KeyChange.MADE: "The vault was recovered and its key was changed.",
 }
 _REMOVED_AS_ASKED = (
@@ -633,7 +634,7 @@ async def _change_key(
             if record.key is KeyChange.SENT:  # no step to take without looking
                 said = result["reason"].rstrip(".")
                 result["reason"] = f"{said}. {IF_KEY_NOT_CHANGED.format(vault=terminal_safe(vault_id))}"
-            else:
+            elif record.key is not KeyChange.OVERTAKEN:  # that reason says what to look at first
                 result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
     else:
         result["vault_key_changed"] = True

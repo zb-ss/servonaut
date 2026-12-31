@@ -24,7 +24,7 @@ from servonaut.services.vault.rotation2 import DO_NOT_RESET
 
 from tests.services.vault.fake_state import no_reset
 from test_formats import ALICE, BOB
-from test_newer_grants import keyed
+from test_newer_grants import b64, keyed
 from test_newer_rotation import VAULT
 from test_recovery_owner_tag import sent_and_lost
 from test_recovery_setup import Maker
@@ -314,6 +314,50 @@ async def test_a_key_change_nobody_knows_the_outcome_of_is_left_open(
     assert not isinstance(outcome, Recovered) or outcome["vault_key_changed"] is None
     said = _said(outcome)
     assert "not known" in said and re.search(r"[Ii]f (the vault key|it) was not changed", said), said
+
+
+def _overtake(maker: Maker) -> None:
+    """Another computer of the owner changes the vault key."""
+    old = maker.team.made
+    new = TWO.new_version(
+        vault_id=VAULT, scope=old.facts.scope, creator=ALICE, previous=old.facts, previous_key=old.vault_key)
+    answer = maker.service.answer
+    answer["versions"].append(
+        {**new.record, "record_hash": b64(new.facts.record_hash), "creator_identity_id": ALICE.identity_id})
+    answer.update(current_version=new.facts.version, my_grant={
+        **TWO.seal_grant(new.vault_key, new.facts, ALICE.with_keys, ALICE), "version": new.facts.version,
+        "granter_identity_id": ALICE.identity_id})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prepare", [one for one in _ALL if one not in (_later_run, _removal, *_REMOVES_NOTHING)],
+                         ids=lambda made: made.__name__.strip("_"))
+async def test_a_key_change_somebody_else_was_faster_with_is_not_left_open(
+    tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]],
+) -> None:
+    """The answer is lost, and the next read shows that another change was made instead."""
+    maker, _key, run = await prepare(tmp_path)
+    answer = maker.service.request_signed
+
+    async def request(method: str, path: str, **kwargs: Any) -> Any:
+        if path.endswith("/rotate"):
+            _overtake(maker)
+            raise _oops()
+        return await answer(method, path, **kwargs)
+
+    maker.service.request_signed = request
+    try:
+        outcome = await run()
+    except Exception as exc:  # noqa: BLE001 - what it says is judged
+        outcome = exc
+
+    said = _said(outcome)
+    assert "changed by somebody else meanwhile" in said, said
+    assert "If the vault key was not changed" not in said and "if the vault key was not changed" not in said, said
+    assert "not known" not in said and "still has to be changed" not in said, said
+    assert ("change it again: run `servonaut vault rotate" in said) or "has to be changed: `servonaut" in said, said
+    if isinstance(outcome, Recovered):
+        assert outcome["vault_key_changed"] is False and "next" not in outcome
 
 
 @pytest.mark.asyncio

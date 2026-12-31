@@ -161,7 +161,7 @@ async def test_the_note_is_closed_when_the_vault_opens_again_and_with_a_settled_
     owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
 
     first = await owner.recover(ask=says_yes([]))
-    assert first["vault_key_changed"] is False, first
+    assert first["vault_key_changed"] is None, first
     case = await recovery_setup.read_case(owner.client, VAULT)
     owner.client.open_my_grant(case.vault, for_newer=True)
     # The vault opens again, but its key change is still owed.

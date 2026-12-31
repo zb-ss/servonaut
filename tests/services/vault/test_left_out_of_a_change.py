@@ -414,7 +414,7 @@ async def test_an_answer_that_is_no_list_is_not_read(
     result = await service.rotation.rotate(VAULT_ID)
 
     assert len(service.rotations) == 1
-    assert ("skipped" not in result) if on else (result["skipped"] == answered)
+    assert "skipped" not in result
 
 
 @pytest.mark.asyncio

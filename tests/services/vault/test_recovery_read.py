@@ -76,7 +76,7 @@ async def left_unchanged(owner: Loser) -> None:
     """Recover, with the key change that follows failing."""
     owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
     done = await owner.recover(ask=says_yes([]))
-    assert done["recovered"] is True and done["vault_key_changed"] is False, done
+    assert done["recovered"] is True and done["vault_key_changed"] is None, done
 
 
 @pytest.mark.asyncio

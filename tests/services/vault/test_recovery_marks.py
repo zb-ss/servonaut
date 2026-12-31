@@ -223,7 +223,7 @@ async def test_no_write_goes_under_the_old_key_after_a_recovery_without_its_key_
     await owner.approve_earlier()
     owner.service.fail[("POST", "rotate")] = (APIError(status=500, code="server_error", message="oops"), False)
     done = await owner.recover(ask=says_yes([]))
-    assert done["recovered"] is True and done["vault_key_changed"] is False, done
+    assert done["recovered"] is True and done["vault_key_changed"] is None, done
     second = Here(tmp_path / "second", owner.team, me=owner.new, service=owner.service)
     second.vaults._pins.observe(keyed(ALICE), confirm_changed=False)
 

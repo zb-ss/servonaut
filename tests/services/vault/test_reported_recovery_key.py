@@ -10,6 +10,7 @@ import pytest
 from servonaut.services.api_client import APIError
 from servonaut.services.format2_switch import Format2Switch
 from servonaut.services.vault import crypto, rotation
+from servonaut.services.vault.change_record import KeyChange
 from servonaut.services.vault.command_service import _after_key_change
 from servonaut.services.vault.display import (
     grant_summary,
@@ -18,14 +19,14 @@ from servonaut.services.vault.display import (
     rotation_summary,
     vault_key_rotated_first,
 )
-from servonaut.services.vault.errors import VaultUserError
+from servonaut.services.vault.errors import VaultUserError, key_change_of
 from servonaut.services.vault.local_state import LocalStateError, VaultLocalState
 from servonaut.services.vault.recovery_key_admin import remove_key
 from servonaut.services.vault.removed_keys import remove_command
 from servonaut.services.vault.roster_pins import RosterPins
 from servonaut.services.vault.rotation import _OWN_FINDINGS, RotationService
 from servonaut.services.vault.team_vault_client import (
-    TeamVaultClient, VaultChangedMeanwhileError, VaultRotationBlockedError,
+    TeamVaultClient, VaultChangedMeanwhileError, VaultKeyChangeSuperseded, VaultRotationBlockedError,
 )
 from servonaut.services.vault.items import VaultItemService
 
@@ -197,6 +198,32 @@ async def test_a_stop_after_the_removal_says_that_the_key_is_gone(tmp_path, fail
     assert not said.lower().startswith(("no.", "gone")) and said[:1].isupper()
     assert 'The vault recovery key "recovery" (id before) was already removed' in said
     assert then in said and f"`servonaut vault rotate --vault {VAULT_ID}`" in said
+
+
+@pytest.mark.asyncio
+async def test_a_change_somebody_else_was_faster_with_asks_for_another_one(tmp_path, monkeypatch) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"))
+    answer = service.request_signed
+
+    async def lost(method, path, **kwargs):
+        if path.endswith("/rotate"):
+            raise ConnectionError("gone")
+        return await answer(method, path, **kwargs)
+
+    async def overtaken(*_args):
+        raise VaultKeyChangeSuperseded("The key was changed by somebody else meanwhile.")
+
+    monkeypatch.setattr(service, "request_signed", lost)
+    monkeypatch.setattr(service.client, "_after_lost_answer", overtaken)
+
+    with pytest.raises(VaultRotationBlockedError) as stopped:
+        await service.rotation.rotate(VAULT_ID, ask=_Person(False))
+
+    assert key_change_of(stopped.value) is KeyChange.OVERTAKEN
+    assert str(stopped.value) == (
+        'The key was changed by somebody else meanwhile. The vault recovery key "recovery" (id before) was already '
+        "removed, and that change may still have given it the vault key, so change it again: run "
+        f"`servonaut vault rotate --vault {VAULT_ID}`.")
 
 
 @pytest.mark.asyncio
