@@ -10,6 +10,9 @@ import pytest
 from textual.widgets import Button, Static
 
 from servonaut.runtime import DistributionKind
+from servonaut.screens.settings import SettingsScreen
+from servonaut.screens.settings.panels import updates as updates_panel
+from servonaut.screens.settings.panels.updates import UpdatesPanel
 from servonaut.services.update_service import UpdateService
 from servonaut.updates import status
 from servonaut.updates.layout import python_for
@@ -251,8 +254,36 @@ async def test_ready_release_above_pin_threshold_can_be_postponed(tmp_path, pipx
     async with app.run_test(size=(160, 50)) as pilot:
         panel = await _wait_updates_panel(app, pilot)
         assert panel._status.can_postpone
-        assert f"{target} is ready" in text(panel, "#updates_status_primary")
+        assert f"{target} is ready" in text(panel, "#updates_status_primary"), panel._status
         assert panel.query_one("#updates_btn_postpone", Button).display
+
+
+async def test_the_panel_wait_covers_a_slow_status_read(tmp_path, pipx_env, monkeypatch):
+    released = threading.Event()
+    read = updates_panel.read_update_status
+
+    def held(runtime):
+        # Longer than any wait below, so only the test lets the read finish.
+        released.wait(30)
+        return read(runtime)
+
+    monkeypatch.setattr(updates_panel, "read_update_status", held)
+    app = _UpdatesHost(tmp_path)
+    async with app.run_test(size=(160, 50)) as pilot:
+        waiting = asyncio.create_task(_wait_updates_panel(app, pilot))
+        try:
+            await wait_until(lambda: isinstance(app.screen, SettingsScreen)
+                             and isinstance(app.screen._current_panel(), UpdatesPanel))
+            panel = app.screen._current_panel()
+            for _ in range(10):
+                await pilot.pause()
+            # The page counts as loaded only once it has a status.
+            assert not waiting.done() and not panel._loaded
+            assert panel._status is None and text(panel, "#updates_status_primary") == ""
+        finally:
+            released.set()
+        assert await waiting is panel
+        assert panel._status is not None and text(panel, "#updates_status_primary")
 
 
 async def test_stable_channel_reports_prepared_rc_will_be_skipped(tmp_path, pipx_env):
