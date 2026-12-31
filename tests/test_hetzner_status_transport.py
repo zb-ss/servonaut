@@ -188,9 +188,11 @@ async def test_hcloud_write_connection_refusal_is_not_sent(tmp_path: Path, monke
     monkeypatch.setattr("servonaut.config.manager.CONFIG_DIR", tmp_path)
     audit = tmp_path / "audit.jsonl"
     config = HetznerConfig(api_token="fixture-only", audit_path=str(audit), require_ssh_keys_on_create=False)
-    with socket.socket() as closed_provider:
-        # Reserve the endpoint without listening, so another process cannot take the port.
-        closed_provider.bind(("127.0.0.1", 0))
+    with (
+        socket.create_server(("127.0.0.1", 0)) as listener,
+        # The client's end of a connection: refused by every system, and no other process can take the port.
+        socket.create_connection(listener.getsockname()) as closed_provider,
+    ):
         monkeypatch.setenv("SERVONAUT_HETZNER_API_URL", f"http://127.0.0.1:{closed_provider.getsockname()[1]}/v1")
         service = HetznerService(config, allow_ambient_token=False)
         with pytest.raises(HetznerError, match="creation request was not sent"):

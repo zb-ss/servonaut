@@ -165,7 +165,7 @@ async def test_bulk_delete_reviews_usage_in_one_request_and_keeps_the_bound_key(
         screen = app.screen
         await _open_items(app, screen, 3)
         screen.query_one("#vault_delete_keys", Button).press()
-        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal)
+        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen.is_mounted
                              and bool(app.screen.query("#bulk_action_list"))
                              and app.screen.query_one("#bulk_action_list", SelectionList).option_count == 3,
                              desc="bulk picker ready")
@@ -173,7 +173,7 @@ async def test_bulk_delete_reviews_usage_in_one_request_and_keeps_the_bound_key(
         modal.query_one("#bulk_action_list", SelectionList).select_all()
         await wait_for_async(lambda: not modal.query_one("#bulk_action_submit", Button).disabled, desc="keys selected")
         modal.query_one("#bulk_action_submit", Button).press()
-        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen is not modal
+        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen.is_mounted and app.screen is not modal
                              and bool(app.screen.query("#bulk_action_confirm_input")), desc="usage reviewed")
         modal = app.screen
         modal.query_one("#bulk_action_confirm_input", Input).value = "DELETE"
@@ -222,7 +222,7 @@ async def test_single_team_key_delete_asks_to_unbind_and_removes_the_team_bindin
 
         delete_btn.press()
         dialog = await wait_for_async(
-            lambda: app.screen if isinstance(app.screen, ConfirmActionScreen) and app.screen.has_class("vault_key_unbind")
+            lambda: app.screen if isinstance(app.screen, ConfirmActionScreen) and app.screen.is_mounted and app.screen.has_class("vault_key_unbind")
             and app.screen.query("#confirm_input") else None,
             desc="unbind confirmation",
         )
@@ -235,7 +235,7 @@ async def test_single_team_key_delete_asks_to_unbind_and_removes_the_team_bindin
 
         delete_btn.press()
         dialog = await wait_for_async(
-            lambda: app.screen if isinstance(app.screen, ConfirmActionScreen) and app.screen.has_class("vault_key_unbind")
+            lambda: app.screen if isinstance(app.screen, ConfirmActionScreen) and app.screen.is_mounted and app.screen.has_class("vault_key_unbind")
             and app.screen is not dialog and app.screen.query("#confirm_input") else None,
             desc="unbind confirmation reopened",
         )

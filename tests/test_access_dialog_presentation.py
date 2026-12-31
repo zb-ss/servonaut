@@ -400,6 +400,8 @@ async def test_login_optimistic_validation_finishes_after_reflow_without_extra_l
         assert screen.query_one("#logged_in_container").display
         await open_chat(app, pilot, screen)
         await pilot.resize_terminal(100, 30)
+        # The resize is applied later: what it changes must not count as part of closing the chat.
+        await wait_until(lambda: screen.has_class("-chat-replace"))
         gate.set()
         expected = "#logged_in_container" if valid else "#logged_out_container"
         await wait_until(lambda: screen.query_one(expected).display)

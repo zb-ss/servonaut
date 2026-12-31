@@ -85,9 +85,10 @@ def _status(screen: VaultScreen) -> str:
 
 
 async def _on(app, kind, control: str):
-    """The screen of that kind, once *control* is mounted on it."""
+    """The screen of that kind with *control*, once all of it is mounted."""
     return await wait_for_async(
-        lambda: app.screen if isinstance(app.screen, kind) and app.screen.query(control) else None,
+        lambda: app.screen if isinstance(app.screen, kind) and app.screen.is_mounted
+        and app.screen.query(control) else None,
         desc=kind.__name__, timeout=60)
 
 

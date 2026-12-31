@@ -85,7 +85,7 @@ async def test_the_key_change_asks_and_the_answers_go_through(
         await wait_for_async(lambda: not rotate.disabled or None, desc="Change vault key to be offered")
         rotate.press()
         confirm = await wait_for_async(
-            lambda: app.screen if isinstance(app.screen, ConfirmActionScreen) and app.screen.query("#btn_confirm")
+            lambda: app.screen if isinstance(app.screen, ConfirmActionScreen) and app.screen.is_mounted
             else None, desc="the typed confirmation")
         confirm.query_one(Input).value = "CHANGE"
         await wait_for_async(lambda: not confirm.query_one("#btn_confirm", Button).disabled or None, desc="Confirm")
@@ -93,7 +93,7 @@ async def test_the_key_change_asks_and_the_answers_go_through(
 
         def shown(kind: type, control: str):
             current = app.screen
-            return current if isinstance(current, kind) and current.query(control) else None
+            return current if isinstance(current, kind) and current.is_mounted and current.query(control) else None
 
         def status() -> str:
             return str(screen.query_one("#vault_status", Static).render())
