@@ -239,10 +239,20 @@ _APP_NAMES = frozenset({
 })
 _SHORTEST_NAME = 3
 # Text a learned name is never swapped inside: the rules for email, URLs, home folders and log groups handle it.
-_WHOLE_TOKENS = "|".join((
+_WHOLE_TOKENS = tuple(map(re.compile, (
     r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", r"https?://[^\s'\"<>]+",
     r"/(?:home|Users)/[^/\s:'\"]+", r"/aws/[a-z0-9\-]+/[A-Za-z0-9\-_./]+",
-))
+)))
+
+
+def _whole_tokens(text: str) -> list[tuple[int, int]]:
+    """Where *text* has such a token; those that overlap count as one."""
+    spans: list[tuple[int, int]] = []
+    for first, last in sorted(token.span() for pattern in _WHOLE_TOKENS for token in pattern.finditer(text)):
+        if spans and first < spans[-1][1]:
+            first, last = spans[-1][0], max(spans.pop()[1], last)
+        spans.append((first, last))
+    return spans
 
 
 def is_app_name(name: str) -> bool:
@@ -478,7 +488,7 @@ class RedactionService:
                 # A stand-in is kept as it is, so a second pass changes nothing.
                 kept = "|".join(map(re.escape, sorted(set(fakes), key=len, reverse=True)))
                 pattern = re.compile(
-                    rf"(?P<keep>{_WHOLE_TOKENS}|(?<![\w-])(?:{kept})(?![\w-]))"
+                    rf"(?P<keep>(?<![\w-])(?:{kept})(?![\w-]))"
                     rf"|(?<![\w-])(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])"
                 )
             self._learned_pattern = (key, pattern)
@@ -516,12 +526,21 @@ class RedactionService:
         if pattern is None:
             return text
 
-        def swap(match: re.Match) -> str:
-            if match.group("keep") is not None:
-                return match.group(0)
-            return self._learned_fakes[match.group(0)]
-
-        return pattern.sub(swap, text)
+        whole = _whole_tokens(text)
+        out: list[str] = []
+        done = 0
+        for match in pattern.finditer(text):
+            start, end = match.span()
+            touched = [(first, last) for first, last in whole if first < end and start < last]
+            # A plain name inside such a token is left to the rule for the token.
+            inside = any(first <= start and end <= last for first, last in touched) and not _whole_tokens(match[0])
+            if match.group("keep") is not None or inside or end <= done:
+                continue
+            # A name with an address or a folder in it goes with all of that: half of it would stay readable.
+            start = max(done, min([start, *(first for first, _ in touched)]))
+            out += [text[done:start], self._learned_fakes[match.group(0)]]
+            done = max([end, *(last for _, last in touched)])
+        return "".join([*out, text[done:]])
 
     def redact_sha256(self, text: str) -> str:
         """``SHA256:…`` fingerprints as stand-ins of the same length.

@@ -59,6 +59,8 @@ def note_granted(state_store: Any, vault: Mapping[str, Any], version: int, user_
     """After a grant run: whoever was given the current key holds it, also before the next read.  Never raises.
 
     Nobody else's entry changes, and nothing is noted once another version was read.
+    They stay noted while the key is the same, whatever a read says: a list from
+    before the grant may be looked at again, and they have the key either way.
     """
     given = {str(user_id) for user_id in user_ids}
     holders = [row for row in _rows(vault) or () if str(row.get("user_id")) in given]
@@ -66,7 +68,7 @@ def note_granted(state_store: Any, vault: Mapping[str, Any], version: int, user_
 
     def put(state: dict[str, Any]) -> None:
         if _version_held(state, vault_id) in (None, version):
-            _put(state, vault_id, version, holders, _ids(holders))
+            _put(state, vault_id, version, holders, _ids(holders), given=True)
 
     if holders:
         _update(state_store, put)
@@ -126,24 +128,29 @@ def _ids(rows: list[Mapping[str, Any]]) -> set[str]:
 
 def _put(
     state: dict[str, Any], vault_id: str, version: int, holders: list[Mapping[str, Any]], listed: set[str],
+    *, given: bool = False,
 ) -> None:
     """While the key stays the same, somebody who is gone from the list still holds it.
 
-    Somebody who is *listed* is kept only as far as this read shows them holding it.
+    Somebody who is *listed* is kept only as far as this read shows them holding it,
+    or as this computer has *given* it to them.
     """
     section = state.get(SECTION)
     section = dict(section) if isinstance(section, Mapping) else {}
     before = section.get(vault_id)
     people: dict[str, Any] = {}
     if isinstance(before, Mapping) and before.get("version") == version and isinstance(before.get("people"), Mapping):
-        people.update((key, value) for key, value in before["people"].items() if key not in listed)
+        people.update((key, value) for key, value in before["people"].items()
+                      if key not in listed or (isinstance(value, Mapping) and value.get("given")))
     for row in holders:
         user_id = row.get("user_id")
         if type(user_id) is int and user_id > 0:
-            people.pop(str(user_id), None)  # the newest name, at the end
+            known = people.pop(str(user_id), None)  # the newest name, at the end
+            here = given or (isinstance(known, Mapping) and bool(known.get("given")))
             people[str(user_id)] = {
                 "name": str(row.get("display_name") or row.get("name") or "")[:_TEXT_LENGTH],
                 "email": str(row.get("email") or "")[:_TEXT_LENGTH],
+                **({"given": True} if here else {}),
             }
     section.pop(vault_id, None)
     if people:

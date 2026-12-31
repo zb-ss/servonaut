@@ -256,6 +256,24 @@ async def test_somebody_granted_access_here_counts_before_the_next_read(tmp_path
     assert (str(BOB.user_id) in _ids(_held(here._state, vault_id))) is taken
 
 
+@pytest.mark.asyncio
+async def test_somebody_granted_access_here_stays_noted_when_the_same_list_is_looked_at_again(tmp_path: Path) -> None:
+    """As a grant run does before it gives the key to a recovery key too."""
+    team = Team((BOB, "awaiting_grant", True))
+    api = Api()
+    api.answer = {"accepted": [{"recipient_user_id": BOB.user_id}], "skipped": []}
+    here = client(tmp_path, api)
+    await GrantProcessor(here).process_auto_grants(team.answer)
+
+    here.verify_vault(team.answer)
+
+    vault_id = team.answer["vault_id"]
+    assert str(BOB.user_id) in _ids(_held(here._state, vault_id))
+    gone = {**team.answer, "roster": [row for row in team.answer["roster"] if row["user_id"] != BOB.user_id]}
+    [row] = key_holders.no_longer_listed(here._state, gone, 1)
+    assert row["user_id"] == BOB.user_id and set(row) == {"user_id", "display_name", "email"}
+
+
 def test_a_grant_changes_nobody_elses_entry_and_nothing_after_a_newer_read(tmp_path: Path) -> None:
     state, vault = VaultLocalState(tmp_path / "state.json"), {"vault_id": VAULT_ID, "roster": _rows(3)}
     state.update(key_holders.noting(VAULT_ID, {"roster": _rows(2)}, 1))

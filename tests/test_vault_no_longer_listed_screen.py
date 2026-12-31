@@ -18,7 +18,7 @@ from servonaut.services.vault.removed_keys import quoted_label
 from servonaut.services.vault.command_service import _after_key_change
 from servonaut.services.vault.display import KeyWithheld, grant_summary, rotation_summary
 from servonaut.services.vault.errors import VaultUserError
-from servonaut.utils.vault_demo import for_demo, with_stand_ins
+from servonaut.utils.vault_demo import for_demo, learn, with_stand_ins
 from tests._async_bounds import wait_until
 from tests.test_cli_vault import VAULT_ID, _parser
 from tests.test_vault_demo_mode import _Host
@@ -216,6 +216,23 @@ def test_a_name_never_uncovers_what_another_rule_hides(name: str, text: str) -> 
     shown = scrub_for_demo(app, _hide_device_name(app, f"{said} {text}", "thinkbox"))
 
     assert "EXAMPLEONLY" not in shown, shown
+
+
+@pytest.mark.parametrize(("name", "text"), [
+    ("/home/zelda/.ssh/quill-prod", "/home/zelda/.ssh/quill-prod"),  # leak-guard:allow, an invented folder
+    ("Zelda https://example.org/z", "Zelda https://example.org/z?token=quill"),
+    ("Zelda zed@example.org", "Zelda zed@example.org.quill.example"),
+    ("z Zelda", "https://quill.example.org/z Zelda"), ("/aws/lambda/zelda quill", "/aws/lambda/zelda quill"),
+], ids=["folder", "link goes on", "address goes on", "begins in a link", "log group"])
+def test_a_name_with_a_folder_a_link_or_an_address_in_it_goes_as_a_whole(name: str, text: str) -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    learn(app, "key", name)
+
+    shown = scrub_for_demo(app, f"The key ({text}) is ready.")
+
+    assert not re.search("zelda|quill", shown, re.IGNORECASE), shown
+    assert re.fullmatch(r"The key \(\S+\)? is ready\.", shown), shown
+    assert scrub_for_demo(app, shown) == shown
 
 
 def test_an_address_with_an_apostrophe_is_hidden_whole_and_quotation_marks_stay() -> None:
