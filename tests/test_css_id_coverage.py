@@ -45,9 +45,37 @@ def _widget_files() -> list[pathlib.Path]:
 ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
     [
         "vault_add_match",  # a dialog button built through a helper; inherits the button rules
+        # The Connectors pages: buttons sit in action rows and take the shared
+        # button styles, the texts need none; the ids are for handlers and tests.
+        "connectors_about",
+        "connectors_ask_cancel",
+        "connectors_ask_yes",
+        "connectors_details_back",
+        "connectors_details_install",
+        "connectors_details_remove",
+        "connectors_details_settings",
+        "connectors_details_update",
+        "connectors_elapsed",
+        "connectors_install",
+        "connectors_outcome",
+        "connectors_progress_add_account",
+        "connectors_progress_cancel",
+        "connectors_progress_done",
+        "connectors_remove",
+        "connectors_show_details",
+        "connectors_try_again",
+        "connectors_update",
+        "connectors_working",
         # The lasting notes above the server list are styled by their own
         # class (FleetNotes.DEFAULT_CSS); the id is a stable name for them.
         "fleet_notes",
+        # listed_twice.py: the text takes the shared screen-description class,
+        # the buttons sit in an action row and take the shared button styles.
+        "listed_twice_about",
+        "listed_twice_close",
+        "listed_twice_hide",
+        "listed_twice_keep",
+        "listed_twice_show",
         # files_dialogs.py ConflictDialog: the four action buttons sit in the
         # dialog's button row and take the shared Button/dialog defaults; the
         # ids exist only for the dialog's handlers and for tests.

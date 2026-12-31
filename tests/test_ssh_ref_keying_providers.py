@@ -50,7 +50,7 @@ _SHARED = shared_row(
         ({"instance_id": _EC2_ID}, RefTarget(RefKey("aws", _EC2_ID))),
         (_OVH, RefTarget(RefKey("ovh", "srv-1"))),
         (_HETZNER, RefTarget(RefKey("hetzner", "1234567"))),
-        (_ROBOT, None),
+        (_ROBOT, RefTarget(RefKey("hetzner-robot", _ROBOT_ID))),
         (_CUSTOM, RefTarget(RefKey("custom", _ROUTE_ID), RefKey("custom", "custom-web-1"))),
         (_SHARED, None),
     ],
@@ -66,15 +66,16 @@ def test_ref_keys_of_the_built_in_rows(row, expected):
         (_AWS, ("aws", _EC2_ID)),
         (_OVH, ("ovh", "srv-1")),
         (_HETZNER, ("hetzner", "1234567")),
+        (_ROBOT, ("hetzner-robot", _ROBOT_ID)),
         (_CUSTOM, ("custom", _ROUTE_ID)),
     ],
-    ids=["aws", "ovh", "hetzner", "custom"],
+    ids=["aws", "ovh", "hetzner", "robot", "custom"],
 )
 def test_vault_targets_of_the_built_in_rows(row, expected):
     assert instance_target(row) == expected
 
 
-@pytest.mark.parametrize("row", [_ROBOT, _SHARED], ids=["robot", "shared"])
+@pytest.mark.parametrize("row", [_SHARED], ids=["shared"])
 def test_rows_that_cannot_hold_a_vault_binding(row):
     with pytest.raises(ValidationError):
         instance_target(row)

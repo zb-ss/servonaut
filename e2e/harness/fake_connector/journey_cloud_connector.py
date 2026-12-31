@@ -22,7 +22,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import CallToolResult
 
 VERSION = "1.0.0"
-CAPABILITIES = ["list", "state", "power.start", "power.stop", "power.reboot"]
+CAPABILITIES = ["list", "state", "power.start", "power.stop", "power.reboot", "tools"]
 _TIMEOUT_SECONDS = 10
 # Longer than any journey waits, and still not for ever.
 _LINGER_SECONDS = 120
@@ -97,6 +97,16 @@ async def power(id: str, action: str) -> CallToolResult:  # noqa: A002
     except _Failed as exc:
         return _failure(exc)
     return _answer({"accepted": True})
+
+
+@server.tool(name="hard_restart", description="Restart a server without asking it.")
+async def hard_restart(id: str) -> CallToolResult:  # noqa: A002 - as the API names it
+    """A tool of this connector's own, beside the contract's."""
+    try:
+        await _ask("POST", f"/servers/{id}/actions/reboot")
+    except _Failed as exc:
+        return _failure(exc)
+    return _answer({"restarted": id})
 
 
 def main() -> None:

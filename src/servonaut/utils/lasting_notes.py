@@ -26,7 +26,7 @@ wording demo mode shows instead.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 # The kinds, the most urgent first: that one keeps the row when there is one.
@@ -41,8 +41,8 @@ class NoteTarget:
     """Where the person can deal with a note."""
 
     label: str
-    # Called with the app.
-    open: Callable[[Any], None]
+    # Called with the app. Not compared: the same note built again is equal.
+    open: Callable[[Any], None] = field(compare=False)
     # Also offered on the line itself, not only under Details.
     in_line: bool = False
 

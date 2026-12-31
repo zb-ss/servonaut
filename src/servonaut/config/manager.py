@@ -930,17 +930,46 @@ class ConfigManager:
         When the app has not changed it since it was read, the file's is the
         newer one; otherwise what the app holds wins.
         """
+        try:
+            self._take_connectors(config, self._read_identity_source())
+        except OSError as exc:
+            logger.warning("Could not read the saved connector settings: %s", exc)
+
+    @staticmethod
+    def _take_connectors(config: AppConfig, data: dict) -> None:
+        """Put the ``connectors`` of *data* into *config*, unless it has a change of its own."""
         section = config.connectors
         if getattr(section, _ON_DISK, None) != asdict(section):
             return
-        try:
-            stored = self._read_identity_source().get("connectors")
-        except OSError as exc:
-            logger.warning("Could not read the saved connector settings: %s", exc)
-            return
+        stored = data.get("connectors")
         if isinstance(stored, dict):
-            config.connectors = _coerce_connectors(stored)
-            _remember_connectors(config.connectors)
+            found = _coerce_connectors(stored)
+            if asdict(found) != asdict(section):
+                config.connectors = found
+                _remember_connectors(found)
+
+    def refresh_connectors(self) -> bool:
+        """Read the ``connectors`` section again, and nothing else.
+
+        For a running process: no other setting is touched, an unsaved change
+        stays, nothing is written and no lock is waited for.
+
+        Returns:
+            False when the file can't be read or parsed; everything then stays
+            as it was.
+        """
+        config = self.get()
+        try:
+            data = _parse_config_bytes(self._config_path.read_bytes())
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError, RecursionError) as exc:
+            logger.warning("Could not read the saved connector settings: %s", type(exc).__name__)
+            return False
+        if not isinstance(data, dict):
+            return False
+        self._take_connectors(config, data)
+        return True
 
     @staticmethod
     def _require_same_project_scope(data: dict, saved: dict) -> None:
@@ -1467,6 +1496,31 @@ class ConfigManager:
             for key in {*written, "connectors"}:  # the save may have taken it over
                 setattr(config, key, getattr(updated, key))
             return config
+
+    def update_connectors(self, change: Callable[[ConnectorsConfig], None]) -> ConnectorsConfig:
+        """Change the ``connectors`` section and save it.
+
+        *change* is applied to what the file holds, unless this process has an
+        unsaved change of its own, so that what ``servonaut connector`` wrote
+        meanwhile is kept. A failed save leaves the loaded config as it was.
+
+        Returns:
+            The section as saved.
+        """
+        self.get()
+        lock = self._config_lock()
+        with lock.hold(*_config_lock_seconds()):
+            config = self.get()
+            self._keep_outside_connectors(config)
+            section = copy.deepcopy(config.connectors)
+            change(section)
+            updated = replace(config, connectors=section)
+            if lock.is_interprocess:
+                self._save_locked(updated)
+            else:
+                updated = self._save_without_identity_updates(updated)
+            config.connectors = updated.connectors
+            return config.connectors
 
     def _validate(self, config: AppConfig) -> List[str]:
         """Validate configuration and return list of warnings.

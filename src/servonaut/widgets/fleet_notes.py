@@ -32,6 +32,8 @@ class NoteRow:
     text: str
     # A link at the end of the sentence; empty for none.
     link: str = ""
+    # Something to know rather than something wrong.
+    info: bool = False
 
 
 class FleetNotes(Static):
@@ -109,11 +111,12 @@ class FleetNotes(Static):
         dot = " · " if more else ""
         counter = trn("+{count} more", "+{count} more", count=more) if more else ""
         details = self._hint() if hint else Content("")
-        fixed = ("⚠ ", link, dot, counter, details.plain)
+        mark = literal("•", "$text-accent") if row.info else literal("⚠", "$text-warning")
+        fixed = (f"{mark.plain} ", link, dot, counter, details.plain)
         room = width - sum(cell_len(part) for part in fixed)
         if width and cell_len(text) > room:
             text = set_cell_size(text, max(0, room - 1)).rstrip() + "…"
-        pieces = [literal("⚠", "$text-warning"), " ", literal(text)]
+        pieces = [mark, " ", literal(text)]
         if link:
             target = literal(link.strip(), "$text-accent underline")
             pieces += [" ", target.stylize(Style.from_meta({_META: index}))]

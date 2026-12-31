@@ -9,6 +9,8 @@ from __future__ import annotations
 import functools
 import logging
 import os
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
@@ -21,11 +23,19 @@ from servonaut.connectors.backend import ConnectorBackend
 from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, load_manifest
-from servonaut.connectors.store import ConnectorStore, Record, StoreError, default_root
+from servonaut.connectors.store import (
+    ConnectorStore,
+    Record,
+    StoreError,
+    default_root,
+    release_problem,
+)
 from servonaut.providers.descriptors import AccountsSource, ProviderAccount
 
 if TYPE_CHECKING:
+    from servonaut.config.manager import ConfigManager
     from servonaut.config.schema import AppConfig
+    from servonaut.connectors.market.gate import Verdict
 
 logger = logging.getLogger(__name__)
 
@@ -91,8 +101,43 @@ def _enabled_accounts(config: "AppConfig") -> List[Tuple[str, int, ConnectorAcco
     ]
 
 
-def _spec_for(family: str, uid: str) -> LaunchSpec:
+def enabled_accounts(config: "AppConfig", family: str) -> List[ConnectorAccount]:
+    """The accounts of *family* that are switched on, in their order."""
+    return [item for name, _index, item in _enabled_accounts(config) if name == family]
+
+
+def _verdict(record: Record) -> Optional["Verdict"]:
+    """What the signed list says now; None for a connector from a folder.
+
+    One that may not run any more has its processes stopped here, so that a
+    block that arrives does not wait for the accounts to be built again.
+    """
+    if record.install is None:
+        return None
+    from servonaut.connectors.market import gate
+
+    verdict = gate.verdict_of(default_root(), record, int(time.time()))
+    host = sys.modules.get("servonaut.connectors.host")
+    if verdict.stops and host is not None and host.host_if_started() is not None:
+        host.host_if_started().stop_family(record.family)
+    return verdict
+
+
+def _stopped(family: str) -> bool:
+    """Whether the signed list no longer lets *family* run. Starts nothing."""
+    try:
+        record = connector_store(limits_from(_config)).record(family)
+    except StoreError:
+        return False  # the start says what is wrong with the list of connectors
+    verdict = None if record is None else _verdict(record)
+    return verdict is not None and verdict.stops
+
+
+def spec_for(family: str, uid: str, *, keeping: bool = False) -> LaunchSpec:
     """The process of one account as its settings are now.
+
+    Args:
+        keeping: Ask for what may go on running, not for a start.
 
     Raises:
         StoreError: The account or the connector is gone.
@@ -111,12 +156,19 @@ def _spec_for(family: str, uid: str) -> LaunchSpec:
     record = store.record(family)
     if record is None:
         raise StoreError("This connector is not installed any more.")
+    verdict = _verdict(record)
+    broken = release_problem(record)
+    if broken:  # before a file of it is read
+        raise LaunchError("record_outdated", broken)
     try:
         manifest = load_record_manifest(record)
     except ManifestError as exc:
         raise LaunchError("record_outdated", f"{record.title}: {exc}") from None
     home = store.private_home(family, uid)
-    return build_spec(record, manifest, account, limits, os.environ, home)
+    return build_spec(
+        record, manifest, account, limits, os.environ, home,
+        verdict=verdict, keeping=keeping,
+    )
 
 
 def _secrets(account: ConnectorAccount, manifest: Manifest) -> Tuple[str, ...]:
@@ -138,8 +190,8 @@ def _backend(
     if problem:
         raise ValueError(problem)
     return ConnectorBackend(
-        title, functools.partial(_spec_for, family, uid), capabilities,
-        limits, _Host(limits),
+        title, functools.partial(spec_for, family, uid), capabilities,
+        limits, _Host(limits), functools.partial(_stopped, family),
     )
 
 
@@ -195,7 +247,7 @@ def live_fingerprints(config: "AppConfig") -> Dict[Tuple[str, str], str]:
     live: Dict[Tuple[str, str], str] = {}
     for family, _index, account in _enabled_accounts(config):
         try:
-            spec = _spec_for(family, account.uid)
+            spec = spec_for(family, account.uid, keeping=True)
         except (StoreError, LaunchError) as exc:
             logger.debug("No process for a %s account: %s", family, exc)
             continue
@@ -211,7 +263,7 @@ def account_state(config: "AppConfig", family: str, uid: str) -> str:
             if (family, index) in connector_account_problems(config):
                 return "label_invalid"
             try:
-                _spec_for(family, uid)
+                spec_for(family, uid)
             except LaunchError as exc:
                 return exc.code
             except StoreError:
@@ -245,6 +297,31 @@ def forget_unlisted(before: List[SavedAccount], after: List[SavedAccount]) -> No
             _delete_cache(item.family, item.label.lower())
         if (item.family, item.uid) not in kept:
             _remove_home(item.family, item.uid)
+
+
+def remove_family_accounts(manager: "ConfigManager", family: str) -> None:
+    """Delete the saved accounts of a connector and what is kept for them.
+
+    That includes what was chosen about servers added by hand: which are hidden
+    behind one of the connector's, and which pairs stay listed both.
+    """
+    from servonaut.connectors.hand_added import dismissed_parts
+
+    config = manager.get()
+    before = account_snapshot(config)
+    config.connectors.providers = [
+        item for item in config.connectors.providers if item.family != family
+    ]
+    config.connectors.hidden_custom_servers = [
+        item for item in config.connectors.hidden_custom_servers if item.family != family
+    ]
+    config.connectors.dismissed_matches = [
+        key for key in config.connectors.dismissed_matches
+        if (dismissed_parts(key) or ("", "", ""))[1] != family
+    ]
+    manager.save(config)
+    # Only once it is saved: the accounts are then really gone.
+    forget_unlisted(before, account_snapshot(config))
 
 
 def forget_family(family: str) -> None:

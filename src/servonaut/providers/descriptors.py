@@ -8,7 +8,7 @@ The families built into the app are a fixed table. Further providers that
 implement the contract (:mod:`servonaut.providers.contract`) are added at run
 time with :func:`register_provider`.
 
-This module imports the standard library and one helper that does the same, so
+This module imports the standard library and two helpers that do the same, so
 that any layer can use it.
 """
 
@@ -30,6 +30,7 @@ from typing import (
     Union,
 )
 
+from servonaut.connectors.rules import is_text
 from servonaut.utils.invisible_text import visible_text
 
 if TYPE_CHECKING:
@@ -138,7 +139,7 @@ class _Registration:
 _REGISTERED: Dict[str, _Registration] = {}
 
 
-def _title_key(text: str) -> str:
+def title_key(text: str) -> str:
     """*text* as titles are compared: what a reader would take for the same."""
     # NFKC turns some invisible letters into others, so they are dropped after it.
     return "".join(visible_text(unicodedata.normalize("NFKC", text).casefold()).split())
@@ -167,7 +168,7 @@ def imitates_a_provider(title: str, *, builtin: bool = False, family: str = "") 
             names += (entry.descriptor.id, entry.descriptor.title)
     if not builtin:
         names += _BUILTIN_ONLY_TITLES
-    return _title_key(title) in {_title_key(name) for name in names}
+    return title_key(title) in {title_key(name) for name in names}
 
 
 def register_provider(
@@ -211,13 +212,13 @@ def register_provider(
     title = descriptor.title
     if not (
         isinstance(title, str)
-        and _title_key(title)
-        and len(title) <= _TITLE_MAX_LENGTH
-        and title.isprintable()
+        and title_key(title)
+        # A fixed list of characters: the same answer on every Python.
+        and is_text(title, _TITLE_MAX_LENGTH)
     ):
         raise ValueError(
-            f"Provider family {family!r} needs a printable title of at most "
-            f"{_TITLE_MAX_LENGTH} characters"
+            f"Provider family {family!r} needs a title of 1 to {_TITLE_MAX_LENGTH} visible "
+            "characters, with single spaces and none at either end"
         )
     if imitates_a_provider(title, builtin=builtin):
         raise ValueError(f"Provider family {family!r} has the title of another provider")

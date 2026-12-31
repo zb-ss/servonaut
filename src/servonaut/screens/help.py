@@ -247,6 +247,11 @@ _HELP_SECTIONS: dict[str, Tuple[str, ...]] = {
                 "display as `account/name`."
             ),
             tr(
+                "**Connectors:** Each connector you added has its own page under "
+                "**Settings → Cloud providers**, to add its accounts and test the "
+                "connection."
+            ),
+            tr(
                 "**Project SSH keys:** Register Hetzner or OVH SSH keys directly from "
                 "`~/.ssh/*.pub` or Vault while adding keys or provisioning servers."
             ),

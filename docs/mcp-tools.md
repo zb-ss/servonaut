@@ -158,6 +158,8 @@ Every tool call passes through a `CommandGuard` configured in `config.mcp.guard_
 
 Every call is logged to `~/.servonaut/mcp_audit.jsonl` (configured via `mcp.audit_path`; must be a regular file, as symlinks are skipped with `O_NOFOLLOW`) with a timestamp, origin (`mcp`, `ui`, `relay`, `proactive`, `cli`), arguments, transport, success flag, and short reason code on early returns. Browse the log in the TUI under **Monitor → Agent activity** or from the CLI with `servonaut mcp audit --since 24h`.
 
+A tool that a [connector](connectors.md#tools-for-ai-agents) offers needs `dangerous` and a confirmation for every call. The one exception is a tool that the review of your installed version marked as only reading, as the signed list of connectors says: it runs at every level without a confirmation. Servonaut does not check that when the tool runs. After a warning the server asks for a confirmation at once, and after a block it no longer runs the tool; a client may show the old description until it lists the tools again. A connector added from a folder always needs `dangerous` and a confirmation.
+
 ### Team shared servers
 
 On a server one of your teams shares with you, the team's owners and admins decide what your AI agents may do (see [Team agent rules](team-agent-rules.md) for what they can set). This covers the MCP server and the tools of the AI chat, including the hosted AI's tool calls relayed to this machine. Your own settings can make it stricter, never looser:

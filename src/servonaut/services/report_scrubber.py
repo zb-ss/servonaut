@@ -175,6 +175,15 @@ _PERMISSION_RE = re.compile(
     r"(?:compute|iam|resourcemanager|serviceusage|storage)\.[A-Za-z]+\."
     r"(?:list|create|delete|update|start|stop|reset|insert)"
 )
+# -- installed connectors ----------------------------------------------------
+# A connector's release and its accounts' folders are named after it, and which
+# connectors somebody uses is not for a report.
+_CONNECTOR_FOLDER_RE = re.compile(
+    r"(?P<prefix>connectors[/\\]+(?:releases|homes)[/\\]+)(?!<connector>)[^/\\\s'\":]+"
+    r"(?:[/\\]+[^/\\\s'\":]+)*"
+)
+# ----------------------------------------------------------------------------
+
 # Documentation domains (RFC 2606), which is where the stand-ins live too.
 _DOC_DOMAIN_RE = re.compile(r"(?:^|\.)example\.(?:com|net|org)$", re.IGNORECASE)
 
@@ -250,6 +259,8 @@ class InventoryScrubber:
         """
         if not text:
             return text
+        # Before the other rules, which may rewrite a part of such a path.
+        text = _CONNECTOR_FOLDER_RE.sub(r"\g<prefix><connector>", text)
         text = self._replace_known(text)
         text = _ARN_RE.sub(_redact_arn, text)
         for rule in (

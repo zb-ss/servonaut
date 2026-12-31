@@ -68,6 +68,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
 
 from e2e.harness import bootstrap
+from e2e.harness import child_guard
 from e2e.sandbox import state
 
 # A Vault key's private SSH agent puts its socket under TMPDIR, and uses /tmp
@@ -431,6 +432,8 @@ class Owner:
         self.moto: Any = None
         self.cloudtrail: Any = None
         self.providers: Any = None
+        # The marketplace scenario's pretend registry, index and installer.
+        self.market: Any = None
         self.world: Any = None
         self.shims: Any = None
         self.user: Any = None
@@ -544,6 +547,10 @@ class Owner:
         aws_logs_filter.install(self._monkeypatch)
         self.cloudtrail = self._start(CloudTrailStub().start())
         self.providers = self._start(FakeProviders().start())
+        if self.scenario == state.MARKETPLACE:
+            from e2e.harness.marketplace import Marketplace
+
+            self.market = self._start(Marketplace(self.root / "market").start())
         self.shims = ShimSet(self.root / "shims")
         if self.bitwarden:
             from e2e.harness.bitwarden import FakeBitwarden
@@ -578,6 +585,7 @@ class Owner:
             home=self.user.home, moto=self.moto, cloudtrail=self.cloudtrail,
             providers=self.providers, world=self.world, api_url=self.fake_cloud.url,
             fake_cloud=self.fake_cloud,
+            package_index_url=self.market.index_url if self.market else "",
         ).seed(self.scenario)
         if self.teams:
             seeded.notes.extend(self._seed_team_owner())
@@ -588,6 +596,11 @@ class Owner:
         if self.signed_in:
             session_seed.seed_session(self.user.home, self.fake_cloud)
         self.child_env = self._child_env(self.user)
+        if self.market:
+            self.market.arm(self.child_env)
+            # The connector serves these accounts; the in-process provider would too.
+            self.child_env.pop(child_guard.ENV_CONTRACT_PROVIDER, None)
+            self.child_env.update(self.market.child_env())
         if self.teams:
             seeded.notes.extend(self._seed_member())
         self._state = self._record(seeded)
@@ -667,6 +680,9 @@ class Owner:
                 "ovh": self.providers.ovh_url,
                 "ssh_target": f"127.0.0.1:{self.world.target.port}",
                 "ssh_bastion": f"127.0.0.1:{self.world.bastion.port}",
+                **({"registry": self.market.registry.url,
+                    "connector_package_index": self.market.index_url,
+                    "connector_provider_api": self.providers.contract_url} if self.market else {}),
             },
             "logs": {
                 "servonaut": str(self.user.home / ".servonaut" / "logs" / "servonaut.log"),

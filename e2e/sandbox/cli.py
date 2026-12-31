@@ -7,12 +7,13 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
+from e2e.harness.market_switches import INSTALLER_SWITCHES, REGISTRY_SWITCHES
 from e2e.sandbox import state
 
 DESCRIPTION = """\
 A hermetic sandbox for walking Servonaut like a user: the fakes of the
 end-to-end suite (Servonaut API, package index, AWS, CloudTrail, Hetzner,
-OVH, Google Cloud, SSH servers) plus a seeded home, kept running until `down`. One sandbox
+OVH, Google Cloud, SSH servers, a connector marketplace) plus a seeded home, kept running until `down`. One sandbox
 runs per user at a time; every command below finds it through
 ${XDG_STATE_HOME:-~/.local/state}/servonaut-qa/current.json.
 """
@@ -22,6 +23,11 @@ examples:
   python -m e2e.sandbox up --scenario multi-account &
   python -m e2e.sandbox up --scenario contract-provider &
   python -m e2e.sandbox up --scenario gcp &
+  python -m e2e.sandbox up --scenario marketplace &
+  python -m e2e.sandbox registry block                      # up --scenario marketplace
+  python -m e2e.sandbox run -- connector search
+  # install and update ask on a terminal; without one:
+  script -qec "python -m e2e.sandbox run -- connector install journeycloud" /dev/null
   python -m e2e.sandbox up --scenario vault-start-over &
   python -m e2e.sandbox status
   python -m e2e.sandbox run -- servonaut hetzner list
@@ -142,6 +148,15 @@ def _parser() -> argparse.ArgumentParser:
     robot_fault.add_argument("outcome", choices=("timeout", "rate_limited"))
     robot_fault.add_argument("--retry-after", type=int, help="rate-limit delay in seconds")
 
+    switches = {**REGISTRY_SWITCHES, **INSTALLER_SWITCHES}
+    registry = commands.add_parser(
+        "registry",
+        help="change what the pretend marketplace serves (up --scenario marketplace)",
+        epilog="switches:\n" + "\n".join(f"  {k:<16} {v}" for k, v in switches.items()),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    registry.add_argument("switch", choices=tuple(switches), metavar="SWITCH")
+
     mcp_call = commands.add_parser("mcp-call", help="call one tool of the real MCP server")
     mcp_call.add_argument("tool")
     mcp_call.add_argument("arguments", nargs="?", default=None, help="JSON object")
@@ -229,6 +244,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.retry_after is not None and (args.outcome != "rate_limited" or args.retry_after < 0):
                 raise client.ClientError("--retry-after requires a rate limit and a nonnegative delay")
             return client.robot_reset_fault(args.account, args.outcome, args.retry_after)
+        if args.command == "registry":
+            return client.registry_switch(args.switch)
         if args.command == "mcp-call":
             return client.mcp_call(args.tool, args.arguments, timeout=args.timeout)
         if args.command == "mcp":

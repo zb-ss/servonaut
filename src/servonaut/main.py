@@ -722,12 +722,14 @@ def _relay_vault_runtime(api_client, auth_service, config, ssh_service, connecti
     return runtime
 
 
-async def _run_relay(listener, vault_runtime, team_policy) -> None:
-    """Run *listener* with its vault runtime, keeping the teams' agent rules fresh."""
+async def _run_relay(listener, vault_runtime, team_policy, load_config=None) -> None:
+    """Run *listener* with its vault runtime, keeping the teams' agent rules fresh
+    and the installed connectors looked after."""
+    from servonaut.connectors import upkeep
     from servonaut.services.team_policy_refresh import kept_fresh
     from servonaut.services.vault.background import run_relay_with_vault
 
-    async with kept_fresh(team_policy):
+    async with kept_fresh(team_policy), upkeep.kept_up(load_config):
         await run_relay_with_vault(listener, vault_runtime)
 
 
@@ -1022,7 +1024,9 @@ def _relay_run_foreground() -> None:
     log_relay_event("starting", mode="bg", client_id=listener.client_id)
 
     try:
-        asyncio.run(_run_relay(listener, vault_runtime, team_policy))
+        asyncio.run(_run_relay(
+            listener, vault_runtime, team_policy, config_manager.get,
+        ))
     finally:
         reason = (
             "update_required"

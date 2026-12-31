@@ -202,7 +202,8 @@ def test_a_required_secret_that_is_not_there(tmp_path, monkeypatch, secrets):
 
 
 @pytest.mark.parametrize("key,value", [
-    ("note", 7), ("note", "x" * 3000), ("note", "a\0b"), ("region", "west-made-up"),
+    ("note", 7), pytest.param("note", "x" * 3000, id="note-too-long"), ("note", "a\0b"),
+    ("region", "west-made-up"),
     ("projects", "web"), ("projects", ["a"] * 65), ("projects", [1]),
     ("projects", ["x" * 3000]), ("stopped", "made-up-yes"),
 ])
@@ -228,6 +229,25 @@ def test_a_file_setting_is_a_full_path(tmp_path, monkeypatch):
     spec = _spec(tmp_path, _account(paths={"ca": "~/ca.pem"}))
     assert spec.env["EXAMPLE_CA"] == "/srv/me/ca.pem"
     _refused(tmp_path, "setting_invalid", account=_account(paths={"ca": "ca.pem"}))
+
+
+@pytest.mark.parametrize("value", [
+    "https://api.example.test:8443/v1", "HTTPS://api.example.test",
+    "http://10.0.0.5:8006/api", "https://[2001:db8::1]:8443",
+])
+def test_an_address_setting_takes_an_address(tmp_path, value):
+    assert _spec(tmp_path, _account(settings={"api": value}))
+
+
+@pytest.mark.parametrize("value", [
+    "api.example.test", "api.example.test:8443", "ftp://api.example.test", "https://?x",
+    "https:///v1", "https://[broken", "https://api.example.test:port", "https://api.example test",
+    "https://api.example.test\n",
+])
+def test_an_address_setting_takes_nothing_else(tmp_path, value):
+    message = _refused(tmp_path, "setting_invalid", account=_account(settings={"api": value}))
+    assert "is not an address starting with https:// or http://" in message
+    assert value not in message
 
 
 # -- what no system can take ---------------------------------------------------
@@ -279,7 +299,7 @@ def test_all_variables_together_have_a_limit(tmp_path):
     assert "together too large" in message
 
 
-@pytest.mark.parametrize("value", [_LONE, "x" * 40_000])
+@pytest.mark.parametrize("value", [_LONE, pytest.param("x" * 40_000, id="too-long")])
 def test_a_copied_variable_that_can_not_be_passed_on(tmp_path, value):
     spec = _spec(tmp_path, parent={"SSL_CERT_FILE": value, "NO_PROXY": "localhost"})
     assert "SSL_CERT_FILE" not in spec.env and spec.env["NO_PROXY"] == "localhost"
@@ -379,8 +399,8 @@ def test_the_apps_own_interpreter_outside_an_environment(tmp_path, monkeypatch):
 
 def test_hosts_follow_the_accounts_address(tmp_path):
     assert _spec(tmp_path).hosts == ("api.example.test", "status.example.test")
-    account = _account(settings={"api": "https://[broken"})
-    assert _spec(tmp_path, account).hosts == ("status.example.test",)
+    account = _account(settings={"api": "http://10.0.0.5:8006"})
+    assert _spec(tmp_path, account).hosts == ("10.0.0.5", "status.example.test")
 
 
 def test_the_fingerprint_follows_what_would_be_started(tmp_path):

@@ -699,3 +699,15 @@ def test_a_log_guard_that_misses_the_library_fails_the_probe(
     with pytest.raises(selftest._SelftestFailure, match="diagnostic-connectors"):
         selftest.probe_connectors()
 
+
+
+def test_install_pins_left_out_of_the_build_fail_the_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from servonaut.connectors.install import pins
+
+    selftest.probe_connectors()
+    monkeypatch.setattr(pins, "PINS_FILE", "missing.json")
+
+    with pytest.raises(selftest._SelftestFailure, match="diagnostic-connectors"):
+        selftest.probe_connectors()

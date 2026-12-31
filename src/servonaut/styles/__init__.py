@@ -98,4 +98,5 @@ CSS_FILES = [
     _S / "screens/credential_workspaces.tcss",
     _S / "screens/ai_choice_dialogs.tcss",
     _S / "screens/agent_activity.tcss",
+    _S / "screens/connectors.tcss",
 ]

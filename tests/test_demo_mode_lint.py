@@ -1223,6 +1223,12 @@ _ALLOWLIST: List[AllowlistEntry] = [
     AllowlistEntry("widgets/file_pane.py", "_render_chrome", "update",
                    "The path, source label and listing error pass _display; the marks and "
                    "item counts are numbers."),
+    AllowlistEntry("screens/listed_twice.py", "_draw", "add_row",
+                   "Every cell comes from _cells, which takes demo mode's stand-in rows."),
+    AllowlistEntry("screens/listed_twice.py", "_follow_cursor", "update",
+                   "Shows cells of _cells (demo stand-ins) or a fixed sentence."),
+    AllowlistEntry("screens/listed_twice.py", "action_back", "update",
+                   "Adds pair keys to a set; nothing is drawn."),
     AllowlistEntry("widgets/transfer_queue_panel.py", "_draw", "update",
                    "File name, destination and status text all pass display_text (single "
                    "line, literal) before they are drawn."),
@@ -1412,7 +1418,7 @@ def test_allowlist_entries_reference_real_files() -> None:
 
 _REDACTION_MARKERS = re.compile(
     r"demo_mode|redaction_service|scrub_stream|\bredact_\w+\(|display_rows\("
-    r"|connection_instance\(|real_instance_id\("
+    r"|connection_instance\(|real_instance_id\(|shown_label\("
 )
 
 _REOPEN = (

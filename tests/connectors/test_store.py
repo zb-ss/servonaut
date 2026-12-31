@@ -102,7 +102,8 @@ def test_a_change_keeps_the_entries_it_does_not_understand(store, tmp_path):
 
 
 @pytest.mark.parametrize("content", [
-    b"not json", b"[]", b'{"connectors": 3}', b"\xff\xfe", b"[" * 100_000,
+    b"not json", b"[]", b'{"connectors": 3}', b"\xff\xfe",
+    pytest.param(b"[" * 100_000, id="deep"),
 ])
 def test_a_broken_file_reads_as_empty_and_is_not_overwritten(store, tmp_path, content):
     store.add(_record())

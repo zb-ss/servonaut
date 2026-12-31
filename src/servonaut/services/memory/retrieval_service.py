@@ -5,7 +5,7 @@ Features:
 - Cache invalidation on crypto fingerprint change (key rotation detection).
 - Maps 403 forbidden_entitlement → UpsellRequired.
 - Maps 404 (access_revoked / not_found) → MemoryBackendError("access_revoked").
-- All instance_id parameters validated against RESERVED_INSTANCE_IDS + INSTANCE_ID_RE.
+- All instance_id parameters validated against RESERVED_INSTANCE_IDS and the rule for server ids.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from servonaut.services.memory.interfaces import (
     VaultCustodyLocked,
 )
 from servonaut.services.memory.rate_limiter import RateLimitKey, RateLimiter
+from servonaut.utils.validation import ValidationError, validate_server_id
 
 if TYPE_CHECKING:
     from servonaut.services.api_client import APIClient
@@ -89,10 +90,10 @@ def _validate_instance_id(instance_id: str) -> None:
         raise ReservedInstanceIdError(
             f"Instance ID {instance_id!r} is reserved by the server API"
         )
-    if not INSTANCE_ID_RE.match(instance_id):
-        raise ReservedInstanceIdError(
-            f"Instance ID {instance_id!r} does not match pattern [A-Za-z0-9_\\-]{{1,128}}"
-        )
+    try:
+        validate_server_id(instance_id)
+    except ValidationError as exc:
+        raise ReservedInstanceIdError(str(exc)) from None
 
 
 class _LRUCache:
