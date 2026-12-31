@@ -11,6 +11,7 @@ import pytest
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import crypto, crypto_v2, recovery_key_admin, recovery_key_v2
 from servonaut.services.vault.chain import VaultRefused
+from servonaut.services.vault.command_service import VaultCommandService
 from servonaut.services.vault.errors import VaultUserError
 from servonaut.services.vault.local_state import VaultLocalState
 from servonaut.services.vault.recovery_keys import grant_recovery_keys, keys_needing_grant
@@ -18,7 +19,7 @@ from servonaut.services.vault.rotation import RotationService, _coverage_refusal
 from servonaut.services.vault.removed_keys import (
     excluded_ids, note_listed, returned_keys, still_listed,
 )
-from servonaut.services.vault.team_vault_client import VaultRotationBlockedError
+from servonaut.services.vault.team_vault_client import VaultRotationBlockedError, VaultStateError
 
 VAULT_ID = "11111111-1111-4111-8111-111111111111"
 GONE = "22222222-2222-4222-8222-222222222222"
@@ -126,6 +127,12 @@ class Client:
     def __init__(self, state: Any, listed: dict, failure: Exception | None = None) -> None:
         self._state, self.listed, self.failure = state, listed, failure
         self.sent: list = []
+        self.unopened: Exception | None = None
+
+    def open_my_grant(self, _vault: dict, *, for_newer: bool = False) -> bytes:
+        if self.unopened is not None:
+            raise self.unopened
+        return b"k" * 32
 
     def refuse_change(self, _method: str, _path: str) -> None:
         pass
@@ -388,12 +395,29 @@ async def test_nothing_is_sent_without_a_yes_to_a_known_key(
     assert client.sent == []
 
 
-def closed(kind: str, state: str, **more: Any) -> dict[str, Any]:
-    recovery = {"state": state, "escrow_ids": [KEPT] if state == "escrow" else []}
-    return listing(KEPT, **{"kind": kind, "my_grant": None, "access_recovery": recovery, **more})
+SECOND = "44444444-4444-4444-8444-444444444444"
+MISSING = object()
 
 
-@pytest.mark.parametrize("others", [(), ("44444444-4444-4444-8444-444444444444",)], ids=["last", "one_of_two"])
+def closed(kind: str, state: Any, **more: Any) -> dict[str, Any]:
+    """A vault this person holds no key for, with what the service says can still open it."""
+    answer = listing(KEPT, **{"kind": kind, "my_grant": None, **more})
+    if state is not MISSING:
+        answer["access_recovery"] = {"state": state, "escrow_ids": []} if isinstance(state, str) else state
+    return answer
+
+
+async def refused_removal(client: Any, confirm: Any = lambda *_shown: True, **more: Any) -> str:
+    """The refusal's words; nothing was sent and nothing was noted."""
+    with pytest.raises(VaultUserError) as refused:
+        await recovery_key_admin.remove_key(client, VAULT_ID, "33333333", confirm=confirm, **more)
+
+    assert not client.sent and "Nothing was changed." in str(refused.value)
+    assert client._state.removed_recovery_keys(VAULT_ID) == frozenset({GONE})
+    return str(refused.value)
+
+
+@pytest.mark.parametrize("others", [(), (SECOND,)], ids=["last", "one_of_two"])
 @pytest.mark.parametrize("kind, words", [
     ("team", f"First open it with `servonaut vault escrow recover --vault {VAULT_ID}`."),
     ("personal", "Your personal vault can only be opened with its own vault recovery key"),
@@ -403,29 +427,129 @@ async def test_no_key_is_removed_while_only_a_recovery_key_opens_the_vault(
     vaults: Any, kind: str, words: str, others: tuple,
 ) -> None:
     listed = closed(kind, "escrow")
-    listed["escrow"] += listing(*others)["escrow"] if others else []
-    client = Client(vaults._state, listed)
+    listed["escrow"] += vault(*others)["escrow"]
     asked: list = []
 
-    with pytest.raises(VaultUserError) as refused:
-        await recovery_key_admin.remove_key(
-            client, VAULT_ID, "33333333", confirm=lambda *shown: asked.append(shown) or True)
+    said = await refused_removal(Client(vaults._state, listed), lambda *shown: asked.append(shown) or True)
 
-    assert words in str(refused.value) and "Nothing was changed." in str(refused.value)
-    assert not asked and not client.sent
-    assert vaults._state.removed_recovery_keys(VAULT_ID) == frozenset({GONE})
+    assert words in said and not asked
+
+
+@pytest.mark.parametrize("kind", ["team", "personal"])
+@pytest.mark.parametrize("state", [
+    MISSING, None, "locked_out", "something_new", {"state": 5}, {"state": "another_admin", "escrow_ids": "x"}, "yes",
+], ids=["missing", "null", "locked_out", "unknown", "not_a_word", "malformed", "other_word"])
+@pytest.mark.asyncio
+async def test_no_key_is_removed_while_no_other_way_into_the_vault_is_known(
+    vaults: Any, kind: str, state: Any,
+) -> None:
+    asked: list = []
+
+    said = await refused_removal(
+        Client(vaults._state, closed(kind, state)), lambda *shown: asked.append(shown) or True)
+
+    assert "the service doesn't say that somebody else can" in said and not asked
+
+
+@pytest.mark.parametrize("grant", [{}, {"version": 1}, "yes"], ids=["empty", "of_an_earlier_key", "not_a_grant"])
+@pytest.mark.asyncio
+async def test_a_grant_that_does_not_open_the_current_key_is_no_way_in(vaults: Any, grant: Any) -> None:
+    await refused_removal(Client(vaults._state, listing(KEPT, kind="team", my_grant=grant, current_version=2)))
+
+
+@pytest.mark.parametrize("when", ["before", "during_the_question"])
+@pytest.mark.asyncio
+async def test_no_key_is_removed_while_the_listed_vault_key_does_not_open(vaults: Any, when: str) -> None:
+    client = Client(vaults._state, listing(KEPT, kind="team"))
+    broken = VaultStateError("vault does not contain a usable local grant")
+    asked: list = []
+    if when == "before":
+        client.unopened = broken
+
+    def confirm(*shown: Any) -> bool:
+        asked.append(shown)
+        client.unopened = broken
+        return True
+
+    with pytest.raises(VaultStateError):
+        await recovery_key_admin.remove_key(client, VAULT_ID, "33333333", confirm=confirm)
+
+    assert not client.sent and len(asked) == (when != "before")
+    assert client._state.removed_recovery_keys(VAULT_ID) == frozenset({GONE})
+
+
+@pytest.mark.parametrize("later", ["escrow", "locked_out", MISSING], ids=["key_only", "nobody", "missing"])
+@pytest.mark.parametrize("first", [listing(KEPT, kind="team"), closed("team", "another_admin")],
+                         ids=["open_here", "another_admin"])
+@pytest.mark.asyncio
+async def test_what_changes_while_the_question_is_open_is_seen(vaults: Any, first: dict, later: Any) -> None:
+    client = Client(vaults._state, first)
+
+    async def confirm(*_shown: Any) -> bool:
+        client.listed = closed("team", later)
+        return True
+
+    await refused_removal(client, confirm)
 
 
 @pytest.mark.parametrize("listed", [
-    closed("team", "another_admin"), closed("team", "held_by_member", member=1),
-    closed("team", "escrow", my_grant={"version": 1}),
-], ids=["another_admin", "member", "open_here"])
+    closed("team", "another_admin"), closed("team", "held_by_member"), listing(KEPT, kind="team"),
+    listing(KEPT, kind="personal", scope="user:7", my_role=""),
+], ids=["another_admin", "member", "open_here", "personal"])
 @pytest.mark.asyncio
-async def test_a_key_is_removed_where_somebody_can_still_open_the_vault(vaults: Any, listed: dict) -> None:
+async def test_a_key_is_removed_where_another_way_into_the_vault_is_known(vaults: Any, listed: dict) -> None:
     client = Client(vaults._state, listed)
 
     assert await recovery_key_admin.remove_key(client, VAULT_ID, "33333333", confirm=lambda *_shown: True)
     assert client.sent == [("DELETE", KEPT)]
+
+
+@pytest.mark.parametrize("answers", [[True], [False, True]], ids=["before", "during_the_question"])
+@pytest.mark.asyncio
+async def test_the_last_key_stays_while_a_reset_of_the_identity_waits(vaults: Any, answers: list) -> None:
+    left = list(answers)
+
+    async def reset_waits() -> bool:
+        return left.pop(0)
+
+    said = await refused_removal(Client(vaults._state, listing(KEPT, kind="team")), reset_waits=reset_waits)
+
+    assert "A reset of your vault identity is waiting" in said and not left
+
+
+@pytest.mark.parametrize("granted, removed", [(1, True), (0, False)], ids=["opens_now", "opens_an_earlier_key"])
+@pytest.mark.asyncio
+async def test_while_a_reset_waits_a_key_goes_only_beside_another_that_opens_the_vault(
+    vaults: Any, granted: int, removed: bool,
+) -> None:
+    listed = listing(KEPT, kind="team")
+    listed["escrow"] += vault(SECOND, granted_version=granted)["escrow"]
+    client = Client(vaults._state, listed)
+
+    async def reset_waits() -> bool:
+        return True
+
+    if not removed:
+        await refused_removal(client, reset_waits=reset_waits)
+        return
+    assert await recovery_key_admin.remove_key(
+        client, VAULT_ID, "33333333", confirm=lambda *_shown: True, reset_waits=reset_waits)
+
+
+@pytest.mark.parametrize("status, waits", [
+    ({"pending_reset": None}, False), ({"pending_reset": {"requested_at": "x"}}, True), ({}, None), ("no", None),
+], ids=["none", "waits", "not_said", "unreadable"])
+@pytest.mark.asyncio
+async def test_a_waiting_reset_is_read_from_the_identity_status(status: Any, waits: bool | None) -> None:
+    async def read() -> Any:
+        return status
+
+    service = SimpleNamespace(identity=SimpleNamespace(status=read))
+    if waits is None:
+        with pytest.raises(VaultStateError):
+            await VaultCommandService._a_reset_waits(service)
+        return
+    assert await VaultCommandService._a_reset_waits(service) is waits
 
 
 @pytest.mark.asyncio

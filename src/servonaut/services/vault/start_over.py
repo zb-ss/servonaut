@@ -171,12 +171,6 @@ def personal_state(vault: Mapping[str, Any]) -> Optional[str]:
     return recovery.state
 
 
-def only_recovery_key_opens(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> bool:
-    """Whether the service says that a recovery key is all that still opens *vault* for its owner."""
-    recovery = parse_access_recovery(vault.get("access_recovery"))
-    return recovery is not None and recovery.state == ESCROW and is_closed(vault, switch)
-
-
 def team_state(vault: Mapping[str, Any]) -> Optional[str]:
     """What an owner or admin is told can still open a team vault they hold no key for."""
     recovery = parse_access_recovery(vault.get("access_recovery"))
@@ -187,6 +181,11 @@ def team_state(vault: Mapping[str, Any]) -> Optional[str]:
     if recovery.state in {OWNER_ESCROW, VIA_OWNER} and role == "owner":
         return None
     return recovery.state
+
+
+def access_state(vault: Mapping[str, Any]) -> Optional[str]:
+    """What the service says can still open *vault* for a person who can't; ``None`` when it doesn't say."""
+    return personal_state(vault) if vault.get("kind") == "personal" else team_state(vault)
 
 
 def needs_holder_names(vault: Mapping[str, Any]) -> bool:

@@ -3304,7 +3304,15 @@ class VaultCommandService:
     async def remove_recovery_key(
         self, *, vault_id: str, key: str, confirm: recovery_key_admin.RemovalConfirmation,
     ) -> dict[str, Any] | None:
-        return await recovery_key_admin.remove_key(self.vaults, vault_id, key, confirm=confirm)
+        return await recovery_key_admin.remove_key(
+            self.vaults, vault_id, key, confirm=confirm, reset_waits=self._a_reset_waits)
+
+    async def _a_reset_waits(self) -> bool:
+        """Whether a reset of this person's identity waits for its e-mail, asked on any computer."""
+        status = await self.identity.status()
+        if not isinstance(status, Mapping) or "pending_reset" not in status:
+            raise VaultStateError("the identity status is not readable")
+        return status["pending_reset"] is not None
 
     async def rotate_ssh_key(
         self, *, vault_id: str, item_id: str, team: str, servers: Sequence[str],
