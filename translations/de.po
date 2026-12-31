@@ -8658,7 +8658,7 @@ msgstr "Geprüft"
 
 #: screens/connectors/_text.py
 msgid "Verified provider"
-msgstr "Verifizierter Anbieter"
+msgstr "Verifiziert"
 
 #: screens/connectors/_text.py
 msgid "Its source code was read before this version was listed."
