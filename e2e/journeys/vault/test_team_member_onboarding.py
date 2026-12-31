@@ -106,6 +106,7 @@ def _ssh_key_file(home: Sandbox, name: str = "server-1.pem") -> tuple[str, str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(300)  # dozens of commands, each with its own limit
 async def test_an_invited_member_gets_the_team_vault_and_server(
     journey, fake_cloud, cli, servonaut_cmd, server_1,
 ):

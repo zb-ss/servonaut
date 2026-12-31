@@ -238,6 +238,7 @@ async def start_team(
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(300)  # dozens of commands, each with its own limit
 async def test_a_member_approves_an_admin_who_reset_and_rotated(journey, fake_cloud, cli, servonaut_cmd):
     cast = await start_team(
         journey, fake_cloud, cli, servonaut_cmd,
@@ -306,6 +307,7 @@ async def test_a_member_approves_an_admin_who_reset_and_rotated(journey, fake_cl
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(300)  # dozens of commands, each with its own limit
 async def test_an_in_between_identity_stays_untrusted_until_approved(journey, fake_cloud, cli, servonaut_cmd):
     cast = await start_team(
         journey, fake_cloud, cli, servonaut_cmd,
@@ -366,6 +368,7 @@ async def test_an_in_between_identity_stays_untrusted_until_approved(journey, fa
 
 
 @pytest.mark.asyncio
+@pytest.mark.timeout(300)  # dozens of commands, each with its own limit
 async def test_approval_is_offered_with_automatic_grants_off(journey, fake_cloud, cli, servonaut_cmd):
     cast = await start_team(
         journey, fake_cloud, cli, servonaut_cmd,

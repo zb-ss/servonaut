@@ -17,6 +17,7 @@ from .test_cli_vault import (
 pytestmark = [pytest.mark.e2e_pr]
 
 
+@pytest.mark.timeout(300)  # dozens of commands, each with its own limit
 def test_a_lost_approval_answer_does_not_cost_the_new_computer_its_keys(
     journey, fake_cloud, cli, account_home, servonaut_cmd,
 ):

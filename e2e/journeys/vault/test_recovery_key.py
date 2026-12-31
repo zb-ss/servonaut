@@ -66,6 +66,7 @@ _REPORTED = 'The recovery key "Office safe" opens the vault with the new vault k
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reported", [pytest.param(False, id="reset"), pytest.param(True, id="reported-as-stolen")])
+@pytest.mark.timeout(300)  # dozens of commands, each with its own limit
 async def test_a_new_recovery_key_opens_the_vault_after_everything_else_is_lost(
     journey, fake_cloud, cli, servonaut_cmd, reported,
 ):

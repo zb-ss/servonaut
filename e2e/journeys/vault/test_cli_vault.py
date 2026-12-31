@@ -133,6 +133,7 @@ _HEADERS_AS_RELEASED = {
 }
 
 
+@pytest.mark.timeout(300)  # dozens of commands, each with its own limit
 def test_vault_cli_default_factory_setup_device_add_items_binding_and_ca(
     journey, fake_cloud, cli, account_home, servonaut_cmd
 ):
