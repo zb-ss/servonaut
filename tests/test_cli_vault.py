@@ -2827,15 +2827,15 @@ def test_a_refused_reset_says_the_shown_key_is_worthless(monkeypatch, capsys):
 
 _DUE_VAULT = {
     "vault_id": "v-1", "name": "Ops", "kind": "team", "team": {"slug": "web"},
-    "rotation": {"required": True}, "counts": {},
+    "rotation": {"required": True}, "counts": {}, "my_grant": {"version": 1},
 }
 
 
-def _run_read(role, command, due_here=()):
+def _run_read(role, command, due_here=(), **changes):
     service = SimpleNamespace(
         status=AsyncMock(return_value={"fingerprint": "f"}),
         next_step=AsyncMock(return_value={"code": "ready"}),
-        list_vaults=AsyncMock(return_value=[{**_DUE_VAULT, "my_role": role}]),
+        list_vaults=AsyncMock(return_value=[{**_DUE_VAULT, "my_role": role, **changes}]),
         key_change_due_ids=lambda: list(due_here),
     )
     vault.set_vault_service_factory(lambda: service)
@@ -2857,6 +2857,16 @@ def test_a_due_key_change_is_said_with_what_this_user_can_do(capsys, command, ro
     out = capsys.readouterr().out
 
     assert 'The key of "Ops" must be changed' in out and says in out
+
+
+@pytest.mark.parametrize("command", ["status", "list"])
+@pytest.mark.parametrize("role, said", [("owner", False), ("admin", False), ("member", True)])
+def test_who_cannot_open_the_vault_is_not_told_to_change_its_key(capsys, command, role, said):
+    assert _run_read(role, command, my_grant=None) == 0
+
+    out = capsys.readouterr().out
+
+    assert ("must be changed" in out) is said and "vault rotate" not in out
 
 
 def test_a_key_that_was_taken_back_is_said_after_every_command(capsys):

@@ -79,7 +79,7 @@ from servonaut.services.vault import onboarding, platform_support
 from servonaut.services.vault.ca_certificates import when_label
 from servonaut.services.vault.app_update import client_switch, needs_app_update
 from servonaut.services.vault.role_limits import refused_by_role
-from servonaut.services.vault.start_over import is_closed_personal, offer, shows_newer_format, vault_state
+from servonaut.services.vault.start_over import key_change_out_of_reach, offer, shows_newer_format, vault_state
 from servonaut.services.vault.display import (
     IdentityApprovalRequest, approval_title, device_status_label, exposure_subject, grant_summary,
     key_change_refusal, key_change_required, markup_literal, may_change_vault_key, member_approval_lines,
@@ -2656,8 +2656,8 @@ class VaultScreen(
 
     def _required_key_change_line(self, vault: Mapping[str, Any], name: object) -> Optional[str]:
         """Said while the service says the vault key has to be changed."""
-        # Nobody can change the key of a personal vault that nobody can open.
-        if not key_change_required(vault) or is_closed_personal(vault, self._format_switch()):
+        # Who can't open the vault can't change its key: how to get access is said instead.
+        if not key_change_required(vault) or key_change_out_of_reach(vault, self._format_switch()):
             return None
         if vault.get("my_role") in {"owner", "admin"}:
             if not may_change_vault_key(vault):

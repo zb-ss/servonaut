@@ -134,6 +134,11 @@ def is_closed_personal(vault: Mapping[str, Any], switch: Optional[Format2Switch]
     return vault.get("kind") == "personal" and is_closed(vault, switch)
 
 
+def key_change_out_of_reach(vault: Mapping[str, Any], switch: Optional[Format2Switch] = None) -> bool:
+    """Whether changing the key of *vault* is no step for this user yet: getting access comes first."""
+    return is_closed(vault, switch) and (vault.get("kind") == "personal" or vault.get("my_role") in _MANAGER_ROLES)
+
+
 def offer(
     vault: Mapping[str, Any], status: Mapping[str, Any], switch: Optional[Format2Switch] = None,
 ) -> Offer:

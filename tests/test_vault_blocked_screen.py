@@ -409,7 +409,8 @@ async def test_demo_mode_hides_the_vault_name_in_the_due_key_change(size) -> Non
     ("member", "Ask an owner or admin"),
 ])
 async def test_a_key_change_the_service_asks_for_is_said(role, says) -> None:
-    row = {**_team(), "my_role": role, "rotation": {"required": True}}
+    row = {**_team(), "my_role": role, "rotation": {"required": True},
+           "my_grant": {"version": 1}, "access_recovery": None}
     app = _StyledVaultHost(_OnboardingService(vaults=[row]))
     async with app.run_test(size=_SIZES[0]) as pilot:
         screen = await _loaded(app, pilot)

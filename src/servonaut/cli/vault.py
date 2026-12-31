@@ -44,7 +44,7 @@ from servonaut.services.vault.app_keys import PersonalVaultUnopenable
 from servonaut.services.vault.device_flow2 import conflict_words
 from servonaut.services.vault.items import APP_KEY_LABELS
 from servonaut.services.vault.app_update import NEEDS_UPDATE, asks_wrongly, client_switch, needs_app_update
-from servonaut.services.vault.start_over import is_closed_personal, vault_state
+from servonaut.services.vault.start_over import key_change_out_of_reach, vault_state
 from servonaut.services.vault.display import (
     failed_line,
     KeyWithheld,
@@ -696,9 +696,9 @@ def _own_user_id(services: Any) -> Any:
 
 def _print_key_changes_required(vaults: Any, user_id: Any, switch: Any = None) -> None:
     for vault in vaults if isinstance(vaults, list) else []:
-        # Nobody can change the key of a personal vault that nobody can open.
+        # Who can't open the vault can't change its key: `vault status` says how to get access.
         line = (key_change_required_line(vault, user_id)
-                if isinstance(vault, Mapping) and not is_closed_personal(vault, switch) else None)
+                if isinstance(vault, Mapping) and not key_change_out_of_reach(vault, switch) else None)
         if line:
             print(line)
 
