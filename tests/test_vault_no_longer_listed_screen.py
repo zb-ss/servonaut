@@ -282,6 +282,16 @@ def test_a_stand_in_never_spells_a_real_name_with_the_text_after_it() -> None:
     assert scrub_for_demo(app, shown) == shown
 
 
+def test_an_address_that_begins_like_a_stand_in_keeps_no_domain() -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    learn(app, "key", "10.0.0.1")
+    stand_in = scrub_for_demo(app, "10.0.0.1")
+
+    shown = scrub_for_demo(app, f"Write to {stand_in}@zelda.example.org.")
+
+    assert shown == f"Write to {stand_in}@example.com." and scrub_for_demo(app, shown) == shown
+
+
 def test_an_address_with_an_apostrophe_is_hidden_whole_and_quotation_marks_stay() -> None:
     app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
 

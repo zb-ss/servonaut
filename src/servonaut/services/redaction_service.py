@@ -1392,8 +1392,9 @@ class RedactionService:
         The domain is unconditionally replaced with ``example.com``.
 
         Idempotent: if the local part is already a member of ``_fake_names``
-        (i.e. already replaced in a prior scrub pass) the address is left
-        unchanged — this prevents double-substitution in re-render scenarios.
+        (i.e. already replaced in a prior scrub pass) it stays — this prevents
+        double-substitution in re-render scenarios. The domain goes even then:
+        a real address can begin like a stand-in.
 
         Applied AFTER ``redact_url`` in the ``scrub_stream`` pipeline so that
         URL-embedded credentials (``user:pass@host``) are consumed first.
@@ -1401,9 +1402,7 @@ class RedactionService:
         def _replace(m: re.Match) -> str:
             local = m.group(1)
             # Idempotence guard: local part already fake → leave it alone.
-            if local in self._fake_names:
-                return m.group(0)
-            fake_local = self.redact_name(local)
+            fake_local = local if local in self._fake_names else self.redact_name(local)
             return f"{fake_local}@example.com"
         return _EMAIL_RE.sub(_replace, text)
 
