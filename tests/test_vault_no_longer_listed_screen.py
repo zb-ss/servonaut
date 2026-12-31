@@ -115,21 +115,39 @@ def test_demo_mode_leaves_nothing_of_a_hard_name_address_or_vault(person, named)
 
 
 @pytest.mark.parametrize("person", _HARD_PEOPLE, ids=["short", "digits", "two signs", "no dot", "address only", "cut"])
-def test_demo_mode_leaves_nothing_of_a_hard_name_in_the_access_notice(person) -> None:
-    host = SimpleNamespace(notify=MagicMock(), demo_mode=True, redaction_service=RedactionService())
+@pytest.mark.parametrize("named", _HARD_VAULTS, ids=["short vault", "number vault", "long vault", "team"])
+def test_demo_mode_leaves_nothing_of_a_hard_name_in_the_access_notice(person, named) -> None:
     name, email = person
     row = {"user_id": 3, "display_name": name, "email": email}
     other = {"user_id": 4, "display_name": "Quillworks Zed", "email": "zed@example.org"}
 
-    ServonautApp._announce_vault_grants(host, [
-        {"vault": {"kind": "team", "name": "Other vault"}, "granted_members": members}
-        for members in ([row], [row, other], [other, row])])
+    shown = _access_notices([row], [row, other], [other, row], vault=named)
 
-    shown = [call.args[0] for call in host.notify.call_args_list]
     assert [" now has access to " in line for line in shown] == [True, False, False]
     assert all(" and " in line and " now have access to " in line for line in shown[1:])
-    for value in filter(None, (name, email, other["display_name"], other["email"])):
+    for value in filter(None, (name, email, other["display_name"], other["email"], *named.values())):
         assert all(value[:12] not in line for line in shown), shown
+
+
+def _access_notices(*groups: list[dict], vault: dict) -> list[str]:
+    """What one app in demo mode says when these groups of people get access, one after the other."""
+    host = SimpleNamespace(notify=MagicMock(), demo_mode=True, redaction_service=RedactionService())
+    for members in groups:
+        ServonautApp._announce_vault_grants(host, [{"vault": {"kind": "team", **vault}, "granted_members": members}])
+    return [call.args[0] for call in host.notify.call_args_list]
+
+
+@pytest.mark.parametrize("earlier", ["Alex and Kim", "Alex, Lee and Kim", "Kim", "Kim Lee"])
+@pytest.mark.parametrize("now", [["Alex Kim"], ["Lee", "Alex", "Kim"], ["Alex", "Kim Lee"], ["Kim", "Alex Kim", "Lee"]],
+                         ids=lambda names: "+".join(names))
+def test_a_notice_is_not_mixed_up_with_an_earlier_one_of_similar_names(earlier: str, now: list[str]) -> None:
+    first, second = _access_notices(
+        [{"user_id": 1, "display_name": earlier}],
+        [{"user_id": 2 + at, "display_name": name} for at, name in enumerate(now)], vault={"name": "Other vault"})
+
+    for line in (first, second):
+        assert not {"Alex", "Kim", "Lee"} & set(line.replace(",", " ").split()), line
+    assert second.count(", ") + second.count(" and ") == len(now) - 1
 
 
 # A name is exchanged as a whole: scrubbing it as text would keep the words beside an address or a link.

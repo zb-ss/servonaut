@@ -10,7 +10,9 @@ from typing import Any, Iterable, Mapping
 
 from servonaut.i18n import tr
 from servonaut.services.redaction_service import LearnedNames, is_learnable_name
-from servonaut.services.vault.display import NAME_LENGTH, naming_words, shown_text, terminal_safe, unquoted
+from servonaut.services.vault.display import (
+    NAME_LENGTH, naming_words, person_label, shown_text, terminal_safe, unquoted,
+)
 from servonaut.services.vault.safety_numbers import numbers_masked
 
 def learned_names(app: Any) -> LearnedNames:
@@ -65,6 +67,17 @@ def exchange_names(app: Any, text: str) -> str:
             shown = ", ".join(whole(kind, name) if whole else tr("(hidden)") for name in names)
             text = text.replace(words, f"{before}{shown}{after}")
     return text
+
+
+def person_shown(app: Any, entry: Mapping[str, Any]) -> str:
+    """One vault member for a notice: in demo mode one stand-in for the whole name."""
+    redactor = _demo_redactor(app)
+    if redactor is None:
+        return person_label(entry)
+    name = next((said for key in ("display_name", "name", "email") if (said := str(entry.get(key) or "").strip())),
+                f"user {entry.get('user_id')}")
+    whole = getattr(redactor, "whole_stand_in", None)
+    return whole("person", name) if whole else tr("(hidden)")
 
 
 def vault_text(app: Any, text: str, *, loose: bool = False) -> str:

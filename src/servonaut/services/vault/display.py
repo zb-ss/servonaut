@@ -1035,6 +1035,16 @@ def vault_owner_label(run: Mapping[str, Any]) -> str:
     return f'the vault "{name}"' if name else "the vault"
 
 
+def _access_to(run: Mapping[str, Any]) -> str:
+    """``access to <the vault>.``, as ``vault_owner_label`` names it."""
+    vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
+    if team := terminal_safe(vault.get("team_name") or "").strip():
+        return _naming("access to ", "team", [str(vault["team_name"])], [team], "'s vault.")
+    if name := shown_text(vault.get("name") or ""):
+        return _naming('access to the vault "', "vault", [str(vault["name"])], [name], '".')
+    return "access to the vault."
+
+
 def _quoted_vault(run: Mapping[str, Any]) -> str:
     """The same vault inside a sentence that its name cannot continue or turn around."""
     vault = run.get("vault") if isinstance(run.get("vault"), Mapping) else {}
@@ -1062,8 +1072,19 @@ def access_standing(run: Mapping[str, Any]) -> str:
     return f"In {vault_owner_label(run)}: {', '.join(parts)}." if parts else ""
 
 
-def granted_access_lines(results: Any) -> list[str]:
-    """One sentence per vault in which a grant run gave members access, for a toast."""
+def person_label(entry: Mapping[str, Any]) -> str:
+    """A vault member as a notice names them."""
+    return terminal_safe(member_label(entry))
+
+
+def granted_access_lines(
+    results: Any, person: Callable[[Mapping[str, Any]], str] = person_label,
+) -> list[str]:
+    """One sentence per vault in which a grant run gave members access, for a toast.
+
+    *person* names each member. Demo mode puts its stand-ins in here: a list of
+    names can't be picked out of the finished sentence.
+    """
     runs = [run for run in results if isinstance(run, Mapping)] if isinstance(results, list) else []
     lines = []
     for run in runs:
@@ -1072,10 +1093,10 @@ def granted_access_lines(results: Any) -> list[str]:
         if not members:
             lines += [first] if first else []
             continue
-        names = [terminal_safe(member_label(member)) for member in members]
-        others = _people("", names[:-1], " and ") if len(names) > 1 else ""
-        last = _people("", names[-1:], f" now {'have' if others else 'has'} access to ")
-        lines.append(f"{others}{last}{vault_owner_label(run)}.")
+        names = [person(member) for member in members]
+        who = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        verb = "now has" if len(names) == 1 else "now have"
+        lines.append(f"{who} {verb} {_access_to(run)}")
         lines += [first] if first else []
     return lines
 
