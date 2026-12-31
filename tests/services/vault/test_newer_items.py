@@ -220,7 +220,7 @@ async def test_without_access_nothing_is_written_but_deleting_and_usage_work(tmp
     await here.save()
     team.answer["my_grant"] = None
 
-    with pytest.raises(VaultUserError, match="no access under the current vault key"):
+    with pytest.raises(VaultUserError, match="Waiting for access to your team's vault"):
         await here.save(OTHER)
     await here.items.items_usage(VAULT, [ITEM])
     await here.items.delete_item(VAULT, ITEM, 1)

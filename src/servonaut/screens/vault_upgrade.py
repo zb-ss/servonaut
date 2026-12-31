@@ -34,7 +34,7 @@ from servonaut.screens._vault_upgrade_words import (
     worded_refusal,
 )
 from servonaut.services.vault import upgrade
-from servonaut.services.vault.display import terminal_safe
+from servonaut.services.vault.display import no_longer_listed_sentence, terminal_safe
 from servonaut.services.vault.errors import VaultUserError, loggable_failure
 from servonaut.services.vault.team_vault_client import (
     VaultKeyChangeSuperseded,
@@ -420,6 +420,8 @@ class VaultUpgradeScreen(CloseWhenShownMixin, ReadThrough, ButtonKeysMixin, Work
             *words.cannot_yet(),
             *([gap(), *steps] if steps else []),
         ]
+        if gone := no_longer_listed_sentence((self._result or {}).get("no_longer_listed")):
+            lines += [gap(), line(self._scrub(gone), "$warning")]
         for key in ("reported_items_note", "earlier_change", "state_note"):
             if (self._result or {}).get(key):
                 lines += [gap(), line(self._scrub(self._said(self._result[key])), "$warning")]

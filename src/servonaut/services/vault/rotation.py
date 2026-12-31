@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from servonaut.services.api_client import APIError
 from servonaut.services.retry_after import is_rate_limited, retry_after_seconds
 
-from . import crypto, first_recipients, key_change_items, recovery_key_admin, rotation2
+from . import crypto, first_recipients, key_change_items, key_holders, recovery_key_admin, rotation2
 from . import left_out as left_out_holders
 from .identity_approval import (
     Shown,
@@ -323,7 +323,8 @@ def _holds_version(vault: Mapping[str, Any], version: int, public_key: bytes) ->
 
 #: What this client adds to the answer to a key change, for its people and its own next steps.
 _OWN_FINDINGS = frozenset({
-    "earlier_change", "first_recipients", "others_wait_note", "recovery_key_change_notes", "recovery_keys_line",
+    "earlier_change", "first_recipients", "no_longer_listed", "others_wait_note", "recovery_key_change_notes",
+    "recovery_keys_line",
     "reported_items_note", "reported_recovery_keys", "state_note", "unnamed_holders_note", "vault",
 })
 
@@ -543,6 +544,9 @@ class RotationService:
         if stopped is not None:
             raise VaultRotationBlockedError(stopped)
         identity = current_identity(self._vaults._identity_store)
+        state = getattr(self._vaults, "_state", None)
+        # Compared before anything is sent: a read after the change notes the new holders.
+        gone = key_holders.no_longer_listed(state, vault, identity.user_id)
         old_version = int(vault["current_version"])
         old_record = self._version(vault, old_version)
         new_key = secrets.token_bytes(32)
@@ -667,6 +671,9 @@ class RotationService:
         if unnamed:
             result["unnamed_holders_note"] = unnamed
         _add_left_out(result, vault, left_out, newer_rule=newer_rule)
+        if gone:
+            result["no_longer_listed"] = gone
+        key_holders.note_change(state, vault, new_version, [grant.get("recipient_user_id") for grant in grants])
         # Which vault this was, from the vault read before the change.
         result["vault"] = {key: vault.get(key) for key in ("vault_id", "name", "kind")}
         return result

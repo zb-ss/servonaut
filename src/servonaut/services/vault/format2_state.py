@@ -17,7 +17,7 @@ from dataclasses import replace
 from datetime import date
 from typing import Any
 
-from . import crypto, crypto_v2
+from . import crypto, crypto_v2, key_holders
 from .chain import (
     FIRST_SIGHT,
     AcceptedRecord,
@@ -105,7 +105,8 @@ _NOTE_COUNTS_AGAIN_DAYS = 30
 _PER_VAULT = (
     _HEADS_V1, _HEADS, _ITEMS, _REMOVED, _HAD_KEY, _OWED, _REGISTERED, _REMOVAL, _KNOWN, _LISTED, _GONE, _REFUSED,
     _CONFIRMED, _AGAIN, _KEPT, _SENT, _FIRST_READS,
-    _UNWANTED, _REPLACED, _THROWN, _REMOVED_AS, _BASELINE, _ACCEPTED, _NAMED)
+    _UNWANTED, _REPLACED, _THROWN, _REMOVED_AS, _BASELINE, _ACCEPTED, _NAMED,
+    key_holders.SECTION)
 
 #: The answers with status 503 that say the service did nothing.
 _SWITCHED_OFF = frozenset({"feature_disabled", "vault_read_only"})
@@ -326,7 +327,9 @@ class Format2State(HeldIdentities):
         head = _head_of(state, vault_id)
         return FIRST_SIGHT if head is None else head
 
-    def record_known_head(self, vault_id: str, head: KnownHead, *, known: Any) -> None:
+    def record_known_head(
+        self, vault_id: str, head: KnownHead, *, known: Any, also: key_holders.Note | None = None,
+    ) -> None:
         """Store ``chain.known_head``.  Never an older version or format, never another record.
 
         *known* is what the chain was verified against.  If something else is
@@ -358,6 +361,8 @@ class Format2State(HeldIdentities):
                 old = _table(state, _HEADS_V1)
                 old[vault_id] = {**_record(old, vault_id), **entry}
                 state[_HEADS_V1] = old
+            if also is not None:  # who holds this head's key, in the same write
+                also(state)
 
         self.update_once_accepted(record)
 

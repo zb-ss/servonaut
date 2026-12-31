@@ -105,11 +105,11 @@ def test_a_head_stored_meanwhile_is_checked_once_more(tmp_path: Path, monkeypatc
     reading = Reading(tmp_path)
     real, moved = reading.state.record_known_head, []
 
-    def raced(vault_id, head, *, known):
+    def raced(vault_id, head, *, known, also=None):
         if not moved:
             moved.append(True)
             real(vault_id, reading.read_quietly, known=known)
-        real(vault_id, head, known=known)
+        real(vault_id, head, known=known, also=also)
 
     reading.read_quietly = Reading(tmp_path / "other").read(vault(2)).known_head
     monkeypatch.setattr(reading.state, "record_known_head", raced)

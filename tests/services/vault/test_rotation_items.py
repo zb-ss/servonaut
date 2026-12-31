@@ -147,7 +147,7 @@ class _Service:
         self.client = TeamVaultClient(self, store, RosterPins(lambda: self.pins, self._save_pins), FakeState(
             state, pins=lambda: self.pins,
             ask_before_access=lambda _vault: None,
-            record_item_revision=lambda _item, _revision: None, record_vault_head=lambda *_: None))
+            record_item_revision=lambda _item, _revision: None, record_vault_head=lambda *_, **__: None))
         self.item_service = VaultItemService(self, self.client)
         self.rotation = RotationService(self.client, self.item_service)
 
@@ -1277,7 +1277,7 @@ class _NewVault:
         self.items: dict[str, dict] = {}
         store = SimpleNamespace(identity=OWNER, signer=lambda: "device")
         state = FakeState(ask_before_access=lambda _vault: None, record_item_revision=lambda *_: None,
-                          record_vault_head=lambda *_: None)
+                          record_vault_head=lambda *_, **__: None)
         self.client = TeamVaultClient(self, store, RosterPins(lambda: {}, lambda _pins: None), state)
         self.item_service = VaultItemService(self, self.client)
 
@@ -1407,7 +1407,7 @@ async def _rotated_answers(service: _Service) -> tuple[dict, dict]:
 def _recorded_heads(service: _Service) -> list[int]:
     """The versions recorded as this computer's vault head from here on."""
     heads: list[int] = []
-    service.client._state.record_vault_head = lambda _vault_id, version, _record_hash, _checked: heads.append(version)
+    service.client._state.record_vault_head = lambda _vault_id, version, _record_hash, _checked, **_: heads.append(version)
     return heads
 
 

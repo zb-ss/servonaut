@@ -460,6 +460,18 @@ class RedactionService:
             self._learned_pattern = (key, pattern)
         return self._learned_pattern[1]
 
+    def whole_stand_in(self, kind: str, name: str) -> str:
+        """One stand-in for the whole of *name*, whatever it is made of.
+
+        Scrubbing a name as text would keep the words around an address in it.
+        The stand-in is the one the screens use where the name can be learned.
+        """
+        self.learn_names(kind, [name])
+        plain = name.strip()
+        if plain in self._learned.names:
+            return self._stand_in_for(plain, self._learned.names[plain])
+        return self.redact_name(plain)
+
     def redact_learned_names(self, text: str) -> str:
         """Swap every learned name in *text*: whole words, case as written."""
         pattern = self._names_pattern()

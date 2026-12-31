@@ -327,6 +327,7 @@ class VaultItemService:
         else:
             if chain.head.version != vault.get("current_version"):
                 raise VaultChangedMeanwhileError()
+            self._vaults.require_access(vault)
             newer_items.refuse_no_access(vault, chain)
             vault_key = self._vaults.open_my_grant(vault, for_newer=True)
         require_current_grant(vault)

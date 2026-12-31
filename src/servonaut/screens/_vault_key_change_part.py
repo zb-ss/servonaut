@@ -17,6 +17,7 @@ from servonaut.services.vault.team_vault_client import (
     VaultChangedMeanwhileError,
     VaultKeyChangeSuperseded,
     VaultKeyChangeUnknown,
+    VaultNoAccessError,
     VaultRotationBlockedError,
 )
 
@@ -130,7 +131,7 @@ class KeyChangePart:
             next_step = self._offer_refresh
         else:
             # The reason can be long and name a command: it stays on the screen.
-            said_already = reason.startswith(_NOT_CHANGED)
+            said_already = reason.startswith(_NOT_CHANGED) or isinstance(exc, VaultNoAccessError)
             self._status(reason if said_already else tr("The vault key was not changed ({reason}).", reason=reason))
             self.app.notify(
                 tr("The vault key was not changed. The reason is at the top of this screen."),

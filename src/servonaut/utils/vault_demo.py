@@ -10,7 +10,7 @@ from typing import Any, Iterable, Mapping
 
 from servonaut.i18n import tr
 from servonaut.services.redaction_service import LearnedNames, is_learnable_name
-from servonaut.services.vault.display import NAME_LENGTH, shown_text, terminal_safe, unquoted
+from servonaut.services.vault.display import NAME_LENGTH, naming_words, shown_text, terminal_safe, unquoted
 from servonaut.services.vault.safety_numbers import numbers_masked
 
 def learned_names(app: Any) -> LearnedNames:
@@ -51,6 +51,22 @@ def _demo_redactor(app: Any) -> Any:
     return redactor
 
 
+def exchange_names(app: Any, text: str) -> str:
+    """Sentences the services built around names: in demo mode the names are exchanged as written.
+
+    Comes before anything else edits *text*, which could leave the words unfindable.
+    """
+    redactor = _demo_redactor(app)
+    if redactor is None:
+        return text
+    whole = getattr(redactor, "whole_stand_in", None)
+    for words, (before, kind, names, after) in naming_words():
+        if words in text:
+            shown = ", ".join(whole(kind, name) if whole else tr("(hidden)") for name in names)
+            text = text.replace(words, f"{before}{shown}{after}")
+    return text
+
+
 def vault_text(app: Any, text: str, *, loose: bool = False) -> str:
     """*text* of a vault screen as demo mode may show it.
 
@@ -59,7 +75,7 @@ def vault_text(app: Any, text: str, *, loose: bool = False) -> str:
     redactor = _demo_redactor(app)
     if redactor is None:
         return text
-    text = numbers_masked(text, tr("(hidden)"))
+    text = numbers_masked(exchange_names(app, text), tr("(hidden)"))
     ids = getattr(redactor, "redact_vault_ids", None)
     if ids is not None:
         swapped = ids(text, loose=loose)

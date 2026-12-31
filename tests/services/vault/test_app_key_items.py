@@ -138,7 +138,7 @@ class _State(FakeState):
     def __init__(self) -> None:
         super().__init__()
 
-    def record_vault_head(self, vault_id, version, record_hash, checked_against=None) -> None:
+    def record_vault_head(self, vault_id, version, record_hash, checked_against=None, *, also=None) -> None:
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}
 
     def record_item_revision(self, _item_id, _revision) -> None:
