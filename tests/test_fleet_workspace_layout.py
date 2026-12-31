@@ -65,6 +65,7 @@ async def _open_chat(app: _LayoutHost, pilot: Pilot) -> ChatPanel:
         return any(editor.is_mounted for editor in app.screen.query("#chat-input"))
 
     await wait_until(input_mounted)
+    await pilot.pause()
     panel = app.screen.query_one(ChatPanel)
     editor = panel.query_one("#chat-input", TextArea)
     await wait_until(lambda: app.focused is editor)

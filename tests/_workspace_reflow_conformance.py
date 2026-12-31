@@ -230,6 +230,7 @@ async def collapse_chat(
         panel = screen.query_one(ChatPanel)
         await pilot.press("f2")
         await wait_until(lambda: panel._collapsed)
+        await pilot.pause()
         await wait_until(lambda: not screen.has_class("-chat-replace"))
         await settled_layout(app, screen)
 
