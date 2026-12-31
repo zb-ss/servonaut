@@ -561,7 +561,6 @@ class AWSCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
     def _render_key_pairs(self) -> None:
         """Draw the listed key pairs; names, ids and fingerprints are stand-ins in demo mode."""
         table = self.query_one("#aws_keys_table", DataTable)
-        selected = table.cursor_row
         table.clear()
         for kp in self._key_pairs:
             fingerprint = display_fingerprint(self.app, kp.get("fingerprint", "") or "")
@@ -571,11 +570,13 @@ class AWSCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
                 escape_cell(fingerprint[:32]),
                 key=kp.get("key_name", ""),
             )
-        if 0 <= selected < len(self._key_pairs):
-            table.move_cursor(row=selected)
 
     def refresh_after_demo_toggle(self) -> None:
+        table = self.query_one("#aws_keys_table", DataTable)
+        selected = table.cursor_row
         self._render_key_pairs()
+        if 0 <= selected < len(self._key_pairs):
+            table.move_cursor(row=selected)
 
     async def _load_subnets(self, region: str) -> None:
         tbl = self.query_one("#aws_subnets_table", DataTable)
