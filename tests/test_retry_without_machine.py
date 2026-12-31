@@ -217,3 +217,114 @@ def test_main_reads_the_facts_and_prints_the_verdict(monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(facts())))
     assert policy.main(["--attempt", "1", "--release-limit", "6", "--other-limit", "3"]) == 0
     assert json.loads(capsys.readouterr().out)["verdict"] == "retry"
+
+
+def parts_and_collector(part: str, collector: str, *, part_ran: bool = False) -> dict[str, Any]:
+    """A run with one failed part and one failed collecting job."""
+    data = facts()
+    data["jobs"] = [
+        job(3, part, "failure" if part_ran else "cancelled", ran=part_ran),
+        collecting_job(collector),
+    ]
+    return data
+
+
+def collecting_job(name: str, *failed_steps: str) -> dict[str, Any]:
+    """A collecting job that ran; by default its check of the results failed."""
+    check = "shard" if name.startswith("test (") else "part"
+    broken = failed_steps or (f"Require every {check} to have succeeded",)
+    result = job(6, name, "failure", ran=True)
+    result["steps"] = [
+        {"name": "Set up job", "conclusion": "success"},
+        *({"name": step, "conclusion": "failure"} for step in broken),
+        {"name": "Upload coverage", "conclusion": "skipped"},
+    ]
+    return result
+
+
+@pytest.mark.parametrize(
+    ("part", "collector"),
+    [
+        ("unit (3.12, 5/8)", "test (3.12)"),
+        ("end-to-end journeys part (2/3) / Python 3.12", "end-to-end journeys / Python 3.12"),
+    ],
+)
+def test_a_collecting_job_does_not_stop_the_retry_of_its_part(part, collector):
+    result = decide(parts_and_collector(part, collector))
+    assert result["verdict"] == "retry"
+    assert part in result["message"] and collector not in result["message"]
+
+
+@pytest.mark.parametrize(
+    ("part", "collector"),
+    [
+        ("unit (3.10, 1/4)", "test (3.12)"),
+        ("unit (3.12, 5/8)", "end-to-end journeys / Python 3.12"),
+        ("qualify (macos-x64)", "test (3.12)"),
+    ],
+)
+def test_a_collecting_job_of_other_parts_is_a_real_failure(part, collector):
+    result = decide(parts_and_collector(part, collector))
+    assert result["verdict"] == "stop"
+    assert collector in result["message"]
+
+
+@pytest.mark.parametrize(
+    "failed_steps",
+    [
+        ("Download the shard results",),
+        ("Require every shard to have succeeded", "Combine the coverage"),
+        ("Set up job",),
+    ],
+)
+def test_a_collecting_job_with_a_failure_of_its_own_stops_the_retry(failed_steps):
+    data = parts_and_collector("unit (3.12, 5/8)", "test (3.12)")
+    data["jobs"][1] = collecting_job("test (3.12)", *failed_steps)
+    result = decide(data)
+    assert result["verdict"] == "stop"
+    assert "test (3.12)" in result["message"]
+
+
+@pytest.mark.parametrize(
+    ("job_end", "step_end"),
+    [
+        ("cancelled", "cancelled"),
+        ("cancelled", "failure"),
+        ("timed_out", "failure"),
+        ("timed_out", "timed_out"),
+        ("failure", "cancelled"),
+        ("failure", "timed_out"),
+        ("failure", None),
+    ],
+)
+def test_a_collecting_job_that_was_cancelled_or_timed_out_stops_the_retry(job_end, step_end):
+    data = parts_and_collector("unit (3.12, 5/8)", "test (3.12)")
+    data["jobs"][1]["conclusion"] = job_end
+    data["jobs"][1]["steps"][1]["conclusion"] = step_end
+    result = decide(data)
+    assert result["verdict"] == "stop"
+    assert "test (3.12)" in result["message"]
+
+
+def test_a_part_that_failed_on_a_machine_stops_the_retry():
+    data = parts_and_collector("unit (3.12, 5/8)", "test (3.12)", part_ran=True)
+    assert decide(data)["verdict"] == "stop"
+
+
+def test_a_collecting_job_that_failed_alone_is_a_real_failure():
+    data = facts()
+    data["jobs"] = [collecting_job("end-to-end journeys / Python 3.12")]
+    assert decide(data)["verdict"] == "stop"
+
+
+def test_the_collecting_jobs_and_their_parts_are_named_as_in_ci():
+    workflow = (SCRIPT.parents[1] / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    for line in (
+        "name: unit (${{ matrix.python-version }}, ${{ matrix.shard }}/${{ matrix.count }})",
+        "name: test (${{ matrix.python-version }})",
+        "name: end-to-end journeys part (${{ matrix.shard }}/${{ matrix.count }}) / Python 3.12",
+        "name: end-to-end journeys / Python 3.12",
+    ):
+        assert f"    {line}\n" in workflow
+    for _, check in policy.COLLECTORS.values():
+        assert f"      - name: {check}\n" in workflow
