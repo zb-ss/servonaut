@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -429,6 +430,49 @@ async def test_a_key_change_gives_a_kept_key_that_lists_its_tag_the_new_key(tmp_
     assert in_new_version(maker) == [kept] and maker.noted() == []
 
 
+def after_read(maker: Maker, count: int, change: Any) -> None:
+    """Run *change* once the vault was read *count* times."""
+    read, seen = maker.client.get_vault, []
+
+    async def counted(vault_id: str) -> Any:
+        answer = copy.deepcopy(await read(vault_id))
+        seen.append(vault_id)
+        if len(seen) == count:
+            change()
+        return answer
+
+    maker.client.get_vault = counted
+
+
+@pytest.mark.asyncio
+async def test_a_key_change_does_not_take_back_a_key_that_lists_its_tag_by_then(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    kept = await kept_unread(maker)
+    tags, before = maker.keys()[0]["owner_tags"], len(maker.service.requests())
+    maker.keys()[0]["owner_tags"] = []
+    after_read(maker, 1, lambda: maker.keys()[0].update(owner_tags=tags))
+
+    done = await maker.rotation.rotate(VAULT)
+
+    assert maker.service.requests()[before:] == [("POST", "/rotate")] and in_new_version(maker) == [kept]
+    assert not any(_TAKEN_BACK in note for note in done.get("recovery_key_change_notes", []))
+    assert kept not in maker.state.thrown_away_recovery_keys(VAULT)
+
+
+@pytest.mark.asyncio
+async def test_a_key_change_takes_nothing_back_when_the_access_ends_before(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    kept = await kept_unread(maker)
+    before = len(maker.service.requests())
+    maker.keys()[0]["owner_tags"] = []
+    after_read(maker, 1, lambda: maker.service.answer.update(my_grant=None))
+
+    with pytest.raises(VaultUserError, match="can't open this vault any more"):
+        await maker.rotation.rotate(VAULT)
+
+    assert maker.service.requests()[before:] == [] and [row["escrow_id"] for row in maker.keys()] == [kept]
+
+
 @pytest.mark.asyncio
 async def test_a_key_change_stops_while_such_a_key_cannot_be_removed(tmp_path: Path) -> None:
     maker = Maker(tmp_path)
@@ -525,6 +569,33 @@ async def test_the_next_setup_changes_the_vault_key_after_removing_such_a_key(tm
     (note,) = [note for note in result["notes"] if _TAKEN_BACK in note]
     assert note.endswith("so the vault key was changed.") and maker.changed == 1
     assert kept not in in_new_version(maker) and result["can_open_vault"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["no access", "its tag", "another key"])
+async def test_a_key_that_was_sent_the_vault_key_is_looked_at_again_before_it_is_removed(
+    tmp_path: Path, then: str,
+) -> None:
+    maker = Maker(tmp_path)
+    kept = await sent_and_lost(maker)
+    if then == "no access":
+        maker.service.answer["my_grant"] = None
+    elif then == "another key":
+        maker.list_another_under(kept)
+    else:
+        tag = base64.b64encode(maker.state.registered_owner_tags(VAULT)[kept]).decode()
+        maker.keys()[0]["owner_tags"] = [{"identity_id": ALICE.identity_id, "owner_tag": tag}]
+    before = len(maker.service.requests())
+
+    taken = await recovery_setup._take_back(maker.client, VAULT, kept, "Not kept.")
+
+    assert maker.service.requests()[before:] == [] and [row["escrow_id"] for row in maker.keys()] == [kept]
+    if then == "no access":
+        said, sent = taken
+        assert sent and "It may still be listed: remove it with" in said
+        assert kept in maker.state.thrown_away_recovery_keys(VAULT)
+    else:
+        assert taken is None and kept not in maker.state.thrown_away_recovery_keys(VAULT)
 
 
 @pytest.mark.asyncio

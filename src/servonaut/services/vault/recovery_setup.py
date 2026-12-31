@@ -39,8 +39,9 @@ from .recovery_key_v2 import (
 )
 from .recovery_keys import ShownRecoveryKey, check_label
 from .recovery_line import current_line
-from .removed_keys import command_key, excluded_ids, live_keys, short_id
-from .team_vault_client import VaultStateError, current_identity, require_current_grant
+from .removed_keys import command_key, describe, excluded_ids, live_keys, short_id
+from .rotation import after_removal
+from .team_vault_client import VaultRotationBlockedError, VaultStateError, current_identity, require_current_grant
 
 logger = logging.getLogger(__name__)
 
@@ -375,6 +376,37 @@ def _removed_and_changed(changed: Any) -> str:
     return f"Removed, and the vault key was changed.{_first_time(changed)}"
 
 
+async def _remove_declined(
+    client: Any, vault_id: str, declined: Mapping[str, tuple[str, ...]], key_change: KeyChange, said: list[str],
+) -> set[str]:
+    """Remove the keys the person turned down, then change the vault key; what is said goes to *said*.
+
+    *declined* names with each id how the key was listed when it was asked
+    about.  Each is removed on its own read, and only while the vault opens
+    here.  Returned are those listed differently by now: they stay, and are
+    asked about again.
+    """
+    changed: set[str] = set()
+    removed: list[str] = []
+    try:
+        for escrow_id, decided_on in declined.items():
+            case = await read_case(client, vault_id)
+            if recovery_key_admin.listed_as(case.vault, escrow_id) not in (decided_on, ()):
+                changed.add(escrow_id)
+                continue
+            recovery_key_admin.require_opens_here(client, case.vault)
+            unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)
+            removed.append(describe(record_of(case.records(), escrow_id) or {"escrow_id": escrow_id}))
+            said += [unnoted] if unnoted else []
+        if removed:
+            said.append(_removed_and_changed(await key_change()))
+    except Exception as exc:
+        if not removed:
+            raise
+        raise VaultRotationBlockedError(after_removal(vault_id, removed, exc)) from exc
+    return changed
+
+
 async def _settle(
     client: Any, vault_id: str, ask: KeyChangeAnswer | None, key_change: KeyChange,
 ) -> tuple[list[str], list[str]]:
@@ -384,27 +416,28 @@ async def _settle(
         return [], []
     said, told = tell_unlisted(case)
     answers: dict[RecoveryKeyQuestion, bool] = {}
-    owed = _owed(case, answers)
-    while owed.step is Owed.ASK:
-        for question in owed.questions:
-            thrown = question.escrow_id in client._state.thrown_away_recovery_keys(vault_id)
-            answers[question] = await _decide(ask, question, thrown)
-        owed = _owed(case, answers)
-    if owed.step is Owed.REMOVE:
-        await recovery_key_admin.require_open_here(client, vault_id)
-        for escrow_id in owed.declined:
-            unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)
-            said += [unnoted] if unnoted else []
-        said.append(_removed_and_changed(await key_change()))
+    decided_on: dict[str, tuple[str, ...]] = {}  # how each key was listed when it was asked about
+    while (owed := _owed(case, answers)).step in {Owed.ASK, Owed.REMOVE}:
+        if owed.step is Owed.ASK:
+            for question in owed.questions:
+                thrown = question.escrow_id in client._state.thrown_away_recovery_keys(vault_id)
+                answers[question] = await _decide(ask, question, thrown)
+                decided_on[question.escrow_id] = recovery_key_admin.listed_as(case.vault, question.escrow_id)
+            continue
+        changed = await _remove_declined(
+            client, vault_id, {escrow_id: decided_on[escrow_id] for escrow_id in owed.declined}, key_change, said)
+        answers = {question: answer for question, answer in answers.items() if question.escrow_id not in changed}
         case = await read_case(client, vault_id)
-        owed = _owed(case, answers)
     if owed.step is Owed.GRANT:
         unasked = {escrow_id for escrow_id, _digest_, signed_by in owed.sealable if signed_by is None}
         done = await grant(client, vault_id, {
             escrow_id: Sealable(digest, signed_by) for escrow_id, digest, signed_by in owed.sealable},
             tags=_noted_tags(client, vault_id, unasked))
         for escrow_id in sorted(done.untagged):
-            sentence, sent = await _take_back(client, vault_id, escrow_id, kept_sentence(case, escrow_id))
+            taken = await _take_back(client, vault_id, escrow_id, kept_sentence(case, escrow_id))
+            if taken is None:
+                continue
+            sentence, sent = taken
             if sent:
                 try:
                     changed = await key_change()
@@ -472,7 +505,10 @@ async def finish_noted(
             client, vault_id, {escrow_id: Sealable(noted[escrow_id]) for escrow_id in wanted},
             tags=_noted_tags(client, vault_id, wanted))
         for escrow_id in sorted(done.untagged) if take_back else ():
-            sentence, sent = await _take_back(client, vault_id, escrow_id, kept_sentence(case, escrow_id))
+            taken = await _take_back(client, vault_id, escrow_id, kept_sentence(case, escrow_id))
+            if taken is None:
+                continue
+            sentence, sent = taken
             if sent:
                 sentence += _CHANGE_DUE.format(vault=terminal_safe(vault_id))
             said["recovery_key_notes"] = [*said.get("recovery_key_notes", []), sentence]
@@ -547,8 +583,9 @@ async def make(
     state.mark_recovery_key_unwanted(vault_id, False)
     taken = await _register(client, vault_id, escrow_id, made.registration)
     done = await grant(client, vault_id, {escrow_id: Sealable(_digest(made.facts))}, tags={escrow_id: tag})
-    if escrow_id in done.untagged:
-        sentence, sent = await _take_back(client, vault_id, escrow_id, _UNTAGGED.format(url=CONTACT_URL))
+    if escrow_id in done.untagged and (
+            back := await _take_back(client, vault_id, escrow_id, _UNTAGGED.format(url=CONTACT_URL))) is not None:
+        sentence, sent = back
         raise VaultUserError(sentence + (_CHANGE_DUE.format(vault=terminal_safe(vault_id)) if sent else ""))
     proven, problem = done.proven, done.problem
     if escrow_id in done.other:
@@ -581,16 +618,31 @@ async def make(
     return result
 
 
-async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> tuple[str, bool]:
+async def _take_back(client: Any, vault_id: str, escrow_id: str, said: str) -> tuple[str, bool] | None:
     """Remove a key listed without its owner tag: the sentence, and whether a key change follows.
 
     One the vault key was sent to is removed as any key that may have it,
-    whatever the service shows of it.
+    whatever the service shows of it, but only while the vault opens here.
+    None: it is listed with its tag by now, or as another key, so it stays.
     """
     sent = escrow_id in client._state.sent_kept_keys(vault_id)
+    opens = False
+    try:
+        now = await read_case(client, vault_id)
+        tags = _noted_tags(client, vault_id, {escrow_id})
+        made = client._state.registered_recovery_keys(vault_id).get(escrow_id)
+        if tags and escrow_id in _listed(now) and (
+                not _untagged(now, tags) or listed_digests(now.records()).get(escrow_id) != made):
+            return None
+        recovery_key_admin.require_opens_here(client, now.vault)
+        opens = True
+    except Exception as exc:  # noqa: BLE001 - then only a key that never had the vault key is removed
+        logger.warning("The vault could not be opened before a removal: %s", type(exc).__name__)
     client._state.throw_away_recovery_key(vault_id, escrow_id)
     if not sent:
         removed = await recovery_key_admin.take_back_unused(client, vault_id, escrow_id)
+    elif not opens:
+        removed = False
     else:
         try:
             unnoted = await recovery_key_admin.send_removal(client, vault_id, escrow_id)

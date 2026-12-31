@@ -6,6 +6,7 @@ import base64
 import copy
 import logging
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -124,6 +125,26 @@ class Owner:
                 "signature": grant["signature"]}
         self.service.answer["escrow"].append(row)
         return made.facts.escrow_id
+
+    def list_another_under(self, key: str) -> None:
+        """From now on the service lists another key, one that has the vault key, under the id of *key*."""
+        rows = self.service.answer["escrow"]
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(uuid, "uuid4", lambda: uuid.UUID(key))
+            self.recovery_key("another paper")
+        self.service.answer["escrow"] = [rows[-1] if row["escrow_id"] == key else row for row in rows[:-1]]
+
+    def lose_access_after(self, method: str) -> None:
+        """The person's access ends with the first request of this kind."""
+        answer = self.service.request_signed
+
+        async def then_gone(sent: str, path: str, **kwargs: Any) -> Any:
+            given = await answer(sent, path, **kwargs)
+            if sent == method:
+                self.service.answer["my_grant"] = None
+            return given
+
+        self.service.request_signed = then_gone
 
     def answering(self, *answers: Any) -> Any:
         given = list(answers)
@@ -258,6 +279,39 @@ async def test_an_admin_is_offered_no_removal(tmp_path: Path) -> None:
     await owner.refused("Ask the owner", ask=owner.answering(False))
 
     assert not owner.asked[0].may_remove and owner.service.requests() == []
+
+
+@pytest.mark.asyncio
+async def test_a_second_key_stays_when_the_access_ends_after_the_first_removal(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    keys = [owner.recovery_key(label, proven=False) for label in ("one", "two")]
+    owner.lose_access_after("DELETE")
+
+    said = await owner.refused("can't open this vault any more", ask=owner.answering(False, False))
+
+    ((method, path),) = owner.service.requests()
+    gone = path.removeprefix("/escrow/")
+    assert method == "DELETE" and gone in keys
+    assert [row["escrow_id"] for row in owner.service.answer["escrow"]] == [key for key in keys if key != gone]
+    assert f"(id {gone[:8]}) was already removed, and the vault key still has to be changed" in said
+
+
+@pytest.mark.asyncio
+async def test_a_no_is_not_for_another_key_listed_under_the_same_id(tmp_path: Path) -> None:
+    owner = Owner(tmp_path)
+    key = owner.recovery_key(proven=False)
+    asked = []
+
+    def ask(question: Any) -> bool:
+        asked.append(question)
+        owner.list_another_under(key)
+        return False
+
+    await owner.rotate(ask=ask)
+
+    assert len(asked) == 1 and owner.service.requests() == [("POST", "/rotate")]
+    assert [row["escrow_id"] for row in owner.body()["escrow_grants"]] == [key]
+    assert [row["label"] for row in owner.service.answer["escrow"]] == ["another paper"]
 
 
 async def removed(owner: Owner, key: str) -> Any:

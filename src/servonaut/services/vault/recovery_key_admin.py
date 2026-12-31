@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import date
@@ -19,7 +20,7 @@ from .removed_keys import (
 )
 from .start_over import ANOTHER_ADMIN, ESCROW, HELD_BY_MEMBER, access_state, is_closed
 from .state_note import disk_failed, removal_not_noted
-from .team_vault_client import current_identity
+from .team_vault_client import VaultRotationBlockedError, current_identity
 
 #: Shown the label and short id of the key, and whether another one stays to open the vault.
 RemovalConfirmation = Callable[[str, str, bool], "bool | Awaitable[bool]"]
@@ -49,8 +50,14 @@ _NO_OTHER_WAY_KNOWN = (
     "removed. Nothing was changed. Get access to the vault first, then remove the key."
 )
 _ACCESS_GONE = (
-    "This computer can't open this vault any more. So no recovery key is removed now, and the vault key stays as it is."
+    "This computer can't open this vault any more. The vault key was not changed, and no recovery key is removed now."
 )
+_KEY_CHANGED = (
+    "The service lists this recovery key differently than when you were asked, so it isn't removed. Nothing was "
+    "changed. Look at the list of recovery keys again."
+)
+#: What a listed key says about who gave it the vault key; the rest is the key itself.
+_GRANT_FIELDS = frozenset({"granted_version", "grant_proof"})
 _RESET_WAITS = (
     "A reset of your vault identity is waiting, and afterwards you may need this recovery key to open the vault. So "
     "it isn't removed. Nothing was changed. Finish or cancel the reset first."
@@ -192,22 +199,33 @@ def _another_stays(vaults: Any, vault: Mapping[str, Any], escrow_id: str) -> boo
     return any(str(other.get("escrow_id")) not in left_out for other in live_keys(vault))
 
 
-async def _readable_vault(vaults: Any, vault_id: str) -> Mapping[str, Any]:
+async def readable_vault(vaults: Any, vault_id: str) -> Mapping[str, Any]:
     vault = await vaults.get_vault(vault_id)
     getattr(vaults, "require_openable", lambda _vault: None)(vault)  # its list is empty here, not its keys gone
     return vault
 
 
-async def require_open_here(vaults: Any, vault_id: str) -> None:
-    """Before a key that the person turned down is removed: read the vault again and open it.
+def listed_as(vault: Mapping[str, Any], escrow_id: str, *, grants: bool = True) -> tuple[str, ...]:
+    """How a key is listed; empty if it is not.
 
-    The questions came after the last read, and the vault key is changed right after the removal.
+    A decision about a key is for exactly this: another record under the same
+    id is another key.  Without *grants* it is the key alone, whoever gave it
+    the vault key.
+    """
+    return tuple(sorted(
+        json.dumps({name: value for name, value in row.items() if grants or name not in _GRANT_FIELDS},
+                   sort_keys=True, default=str)
+        for row in _standing(vault) if str(row.get("escrow_id")) == escrow_id))
+
+
+def require_opens_here(vaults: Any, vault: Mapping[str, Any]) -> None:
+    """Before a key is removed in a run that changes the vault key: *vault*, read just now, opens here.
 
     Raises:
-        VaultUserError: The vault can't be opened here any more; nothing was sent.
+        VaultRotationBlockedError: It can't be opened here any more, so its key could not be changed afterwards.
     """
-    if not _opens_here(vaults, await _readable_vault(vaults, vault_id)):
-        raise VaultUserError(_ACCESS_GONE)
+    if not _opens_here(vaults, vault):
+        raise VaultRotationBlockedError(_ACCESS_GONE)
 
 
 async def remove_key(
@@ -221,9 +239,10 @@ async def remove_key(
     must get no new key.  A key is removed only while another way into the
     vault is known and no reset of this person's identity waits.  Both are
     looked at again after the answer, because a question can stay open for
-    long, and it is asked again when no other recovery key stays any more.
+    long, and it is asked again when no other recovery key stays any more.  The
+    answer is for the key as it was listed then, not for another under its id.
     """
-    vault = await _readable_vault(vaults, vault_id)
+    vault = await readable_vault(vaults, vault_id)
     if _newer_chain(vaults, vault_id) is None and _newer_format(vaults, vault):
         raise VaultUserError(_NEWER_FORMAT)
     if not may_remove(vault):
@@ -233,13 +252,16 @@ async def remove_key(
     await _require_another_way_in(vaults, vault, reset_waits)
     label = quoted_label(row.get("label"))
     others = _another_stays(vaults, vault, escrow_id)
+    asked_about = listed_as(vault, escrow_id, grants=False)
     while True:
         answer = confirm(label, short_id(escrow_id), others)
         if inspect.isawaitable(answer):
             answer = await answer
         if answer is not True:
             return None
-        vault = await _readable_vault(vaults, vault_id)
+        vault = await readable_vault(vaults, vault_id)
+        if listed_as(vault, escrow_id, grants=False) not in (asked_about, ()):
+            raise VaultUserError(_KEY_CHANGED)
         await _require_another_way_in(vaults, vault, reset_waits)
         if not others or _another_stays(vaults, vault, escrow_id):
             break

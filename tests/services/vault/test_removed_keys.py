@@ -532,6 +532,37 @@ async def test_a_key_stays_while_a_reset_of_the_identity_waits(
     assert "A reset of your vault identity is waiting" in said and not left
 
 
+@pytest.mark.parametrize("change", [
+    {"label": "another"}, {"enc_public_key": "bmV3"}, {"owner_identity_id": "another"}, {"signature": "bmV3"},
+], ids=["label", "key", "owner", "signature"])
+@pytest.mark.asyncio
+async def test_a_yes_is_not_for_another_key_listed_under_the_same_id(vaults: Any, change: dict) -> None:
+    client = Client(vaults._state, listing(KEPT, SECOND, kind="team"))
+
+    def confirm(*_shown: Any) -> bool:
+        client.listed = listing(KEPT, SECOND, kind="team")
+        client.listed["escrow"][0].update(change)
+        return True
+
+    assert "differently than when you were asked" in await refused_removal(client, confirm)
+
+
+@pytest.mark.parametrize("later", ["given the vault key", "not listed any more"])
+@pytest.mark.asyncio
+async def test_a_yes_still_counts_for_the_same_key(vaults: Any, later: str) -> None:
+    client = Client(vaults._state, listing(KEPT, SECOND, kind="team"))
+
+    def confirm(*_shown: Any) -> bool:
+        client.listed = listing(KEPT, SECOND, kind="team") if later == "given the vault key" else listing(SECOND)
+        client.listed["escrow"][0].update(granted_version=7)
+        return True
+
+    removed = await recovery_key_admin.remove_key(
+        client, VAULT_ID, "33333333", confirm=confirm, reset_waits=no_reset)
+
+    assert removed["id"] == "33333333" and client.sent == [("DELETE", KEPT)]
+
+
 @pytest.mark.parametrize("second_answer", [True, False], ids=["yes", "no"])
 @pytest.mark.parametrize("gone", ["not_listed", "removed"])
 @pytest.mark.asyncio

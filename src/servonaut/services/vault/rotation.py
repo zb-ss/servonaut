@@ -377,7 +377,7 @@ def _recovery_keys_left_out(
     )
 
 
-def _after_removal(vault_id: str, removed: Sequence[str], exc: Exception) -> str:
+def after_removal(vault_id: str, removed: Sequence[str], exc: Exception) -> str:
     """Why the change stopped, and that the keys it was to leave out are removed already."""
     keys = " and ".join(removed)
     said = f"{keys[0].upper()}{keys[1:]} {'was' if len(removed) == 1 else 'were'} already removed"
@@ -444,7 +444,7 @@ class RotationService:
             if not removed and not other_keys and not taken_back:
                 raise
             if removed or other_keys:
-                said = _after_removal(vault_id, [*removed, *other_keys], exc)
+                said = after_removal(vault_id, [*removed, *other_keys], exc)
             else:
                 said = vault_failure_reason(exc)
             if other_keys:
@@ -475,7 +475,7 @@ class RotationService:
         if rotation2.takes(self._vaults, vault_id):
             result = await rotation2.rotate_once(
                 self, vault, approval=approval, ask=ask, waits=waits, approved=approved, typed=typed,
-                other_removed=other_keys, taken_back=taken_back, unattended=unattended)
+                removed=removed, other_removed=other_keys, taken_back=taken_back, unattended=unattended)
             result.pop("reported_recovery_keys", None)  # never taken from the service
             return result
         old_key = self._vaults.open_my_grant(vault)
@@ -507,7 +507,7 @@ class RotationService:
             items = await key_change_items.items_for_change(
                 self, vault, _live_rows(metadata), old_key=old_key, waits=waits, ask=ask, said=said,
             ) if newer_rule else await self._trusted_items(vault, vault_id, metadata, waits)
-            declined: list[str] = []
+            declined: dict[str, tuple[str, ...]] = {}
             if newer_rule and ask is not None:
                 declined = await self._decide_reported(vault, identity, ask, reported_answers)
             # Checked before anything is asked or sent; the grants are made after the approvals.
@@ -613,14 +613,14 @@ class RotationService:
 
     async def _decide_reported(
         self, vault: Mapping[str, Any], identity: Any, ask: KeyChangeAnswer, answers: dict[tuple[str, ...], bool],
-    ) -> list[str]:
+    ) -> dict[str, tuple[str, ...]]:
         """Ask about each recovery key of a reported identity that would get the new vault key.
 
         Only a key of an identity approved on this computer can be kept, so
         that nothing is sealed to a key nobody compared.  Returns the ids to
-        remove; nothing is sent here.
+        remove, with how each key is listed; nothing is sent here.
         """
-        remove = []
+        remove = {}
         may = may_remove(vault)
         for row, owner in self._reported_escrows(vault, identity):
             escrow_id = str(row["escrow_id"])
@@ -652,7 +652,7 @@ class RotationService:
                     raise _NotDecided(f"The vault key was not changed: {question.lines[0]} {left}")
                 answers[shown] = answer
             if not answers[shown]:
-                remove.append(escrow_id)
+                remove[escrow_id] = recovery_key_admin.listed_as(vault, escrow_id)
         return remove
 
     def _reported_escrows(
@@ -679,14 +679,13 @@ class RotationService:
         return found
 
     async def _remove_declined(
-        self, vault: Mapping[str, Any], declined: list[str], removed: list[str],
+        self, vault: Mapping[str, Any], declined: Mapping[str, tuple[str, ...]], removed: list[str],
     ) -> list[str]:
         """Remove what the person did not keep; the sentences about removals that could not be noted."""
         unnoted = []
         rows = {str(row.get("escrow_id")): row for row in live_keys(vault)}
-        if declined:
-            await recovery_key_admin.require_open_here(self._vaults, str(vault["vault_id"]))
-        for escrow_id in declined:
+        for escrow_id, decided_on in declined.items():
+            await self._require_as_decided(vault, escrow_id, decided_on)
             try:
                 note = await recovery_key_admin.send_removal(self._vaults, str(vault["vault_id"]), escrow_id)
             except recovery_key_admin.RemovalRefused as exc:
@@ -699,6 +698,22 @@ class RotationService:
             if note:
                 unnoted.append(note)
         return unnoted
+
+    async def _require_as_decided(self, vault: Mapping[str, Any], escrow_id: str, decided_on: tuple[str, ...]) -> None:
+        """Before each removal: the vault still opens here, and the key is the one the person turned down.
+
+        Raises:
+            VaultRotationBlockedError: The vault can't be opened here any more.
+            VaultChangedMeanwhileError: The vault key or this recovery key is another one by now.
+        """
+        now = await recovery_key_admin.readable_vault(self._vaults, str(vault["vault_id"]))
+        recovery_key_admin.require_opens_here(self._vaults, now)
+        reported = self._reported_ids(now)
+        listed = [row for row in live_keys(now) if str(row.get("escrow_id")) == escrow_id]
+        if (now.get("current_version") != vault.get("current_version")
+                or recovery_key_admin.listed_as(now, escrow_id) not in (decided_on, ())
+                or any(str(row.get("owner_identity_id")) not in reported for row in listed)):
+            raise VaultChangedMeanwhileError()
 
     async def _name_left_out(
         self, vault: Mapping[str, Any], grants: list[dict[str, Any]], ask: KeyChangeAnswer | None,

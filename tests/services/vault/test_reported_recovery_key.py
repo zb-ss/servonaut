@@ -250,6 +250,41 @@ async def test_no_key_is_removed_when_the_access_ends_during_the_question(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_a_second_key_stays_when_the_access_ends_after_the_first_removal(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(_OWNER_BEFORE, "older"), _escrow(OWNER, "now"))
+    answer = service.request_signed
+
+    async def then_gone(method, path, **kwargs):
+        given = await answer(method, path, **kwargs)
+        if method == "DELETE":
+            service.vault["my_grant"] = None
+        return given
+
+    service.request_signed = then_gone
+
+    with pytest.raises(VaultRotationBlockedError, match="can't open this vault any more") as stopped:
+        await service.rotation.rotate(VAULT_ID, ask=_Person(False, False))
+
+    assert service.deletes == ["before"] and service.posts == []
+    assert "(id before) was already removed, and the vault key still has to be changed" in str(stopped.value)
+
+
+@pytest.mark.asyncio
+async def test_a_no_is_not_for_another_key_listed_under_the_same_id(tmp_path) -> None:
+    service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"), _escrow(OWNER, "now"))
+    asked = []
+
+    def ask(question) -> bool:
+        asked.append(question)
+        service.vault["escrow"] = [_escrow(OWNER, "before"), _escrow(OWNER, "now")]
+        return False
+
+    await service.rotation.rotate(VAULT_ID, ask=ask)
+
+    assert len(asked) == 1 and service.deletes == [] and _sealed(service) == ["before", "now"]
+
+
+@pytest.mark.asyncio
 async def test_without_an_answer_nothing_is_sent_and_the_person_is_asked_again(tmp_path) -> None:
     service = _vault(tmp_path, _escrow(_OWNER_BEFORE, "before"))
     ask = _Person(None, True)

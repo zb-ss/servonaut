@@ -273,6 +273,53 @@ async def test_a_half_made_key_stays_where_the_vault_does_not_open(tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_a_second_half_made_key_stays_when_the_access_ends_after_the_first_removal(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    keys = [maker.recovery_key(label, proven=False) for label in ("one", "two")]
+    maker.lose_access_after("DELETE")
+
+    with pytest.raises(VaultUserError, match="can't open this vault any more") as stopped:
+        await maker.make(ask=maker.answering(False, False))
+
+    ((method, path),) = maker.service.requests()
+    gone = path.removeprefix("/escrow/")
+    assert method == "DELETE" and gone in keys and maker.shown == [] and maker.changed == 0
+    assert [row["escrow_id"] for row in maker.keys()] == [key for key in keys if key != gone]
+    assert f"(id {gone[:8]}) was already removed, and the vault key still has to be changed" in str(stopped.value)
+
+
+@pytest.mark.asyncio
+async def test_a_no_to_a_half_made_key_is_not_for_another_one_under_the_same_id(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    half = maker.recovery_key("old sheet", proven=False)
+    asked = []
+
+    def ask(question: Any) -> bool:
+        asked.append(question)
+        maker.list_another_under(half)
+        return False
+
+    result = await maker.make(ask=ask)
+
+    assert len(asked) == 1 and maker.changed == 0
+    assert maker.service.requests() == [("POST", "/escrow"), ("POST", "/grants")]
+    assert [row["escrow_id"] for row in maker.keys()] == [half, result["escrow_id"]]
+
+
+@pytest.mark.asyncio
+async def test_two_half_made_keys_are_removed_with_one_change_of_the_vault_key(tmp_path: Path) -> None:
+    maker = Maker(tmp_path)
+    keys = [maker.recovery_key(label, proven=False) for label in ("one", "two")]
+
+    result = await maker.make(ask=maker.answering(False, False))
+
+    sent = maker.service.requests()
+    assert {path for method, path in sent[:2] if method == "DELETE"} == {f"/escrow/{key}" for key in keys}
+    assert sent[2] == ("POST", "/rotate") and maker.changed == 1 and len(maker.asked) == 2
+    assert [row["escrow_id"] for row in maker.keys()] == [result["escrow_id"]]
+
+
+@pytest.mark.asyncio
 async def test_without_an_answer_about_a_half_made_key_nothing_is_made(tmp_path: Path) -> None:
     maker = Maker(tmp_path)
     maker.recovery_key("old sheet", proven=False)
