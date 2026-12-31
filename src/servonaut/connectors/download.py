@@ -2,10 +2,10 @@
 
 One request, sent with the user's proxy and certificate settings like the app's
 other downloads, redirected only to HTTPS, and cut off when its time or size
-runs out. The deadline, or the caller's cancel flag, closes the connection, so a
-server that trickles headers or bytes can't stretch it, and a cancel takes
-effect while the name is looked up, while connecting and in the middle. A
-request carries the app's version, no encoding and, when given, the ETag of the
+runs out. Every wait looks at the deadline and the caller's cancel flag a few
+times a second, so a server that trickles headers or bytes can't stretch it, and
+a cancel takes effect while the name is looked up, while connecting and in the
+middle. A request carries the app's version, no encoding and, when given, the ETag of the
 stored copy: nothing about the user or this installation.
 """
 
@@ -27,10 +27,10 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, List, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from servonaut import __version__
-from servonaut.utils.tls import client_ssl_context
+from servonaut.utils.tls import new_client_ssl_context
 from servonaut.utils.transfer import HttpsOnlyRedirectHandler
 
 logger = logging.getLogger(__name__)
@@ -43,6 +43,7 @@ WRONG_FILE = "wrong_file"
 USER_AGENT = f"servonaut/{__version__}"
 _CHUNK_BYTES = 64 * 1024
 _CANCEL_STEP_SECONDS = 0.2  # how often a waiting request looks at the flag
+_SHORTEST_STEP_SECONDS = 0.001  # zero would mean "do not wait at all"
 
 
 class Cancelled(Exception):
@@ -74,55 +75,63 @@ class Fetched:
 
 
 class _Watch:
-    """Closes the connections of one request when its time is up or on cancel."""
+    """Says when one request has to end: its time is up, or the user cancelled."""
 
     def __init__(self, seconds: float, cancel: Optional[threading.Event] = None) -> None:
-        self.expired = False
-        self.deadline = time.monotonic() + seconds
+        self._deadline = time.monotonic() + seconds
         self._cancel = cancel
-        self._done = threading.Event()
-        self._sockets: List[socket.socket] = []
-        self._thread = threading.Thread(target=self._guard, daemon=True)
 
     @property
-    def cancelled(self) -> bool:
-        return self._cancel is not None and self._cancel.is_set()
-
-    def add(self, connected: socket.socket) -> None:
-        # A second handle: it still reaches the connection after TLS took the first.
-        self._sockets.append(connected.dup())
-        if self.expired:
-            self._cut()
-
-    def _cut(self) -> None:
-        self.expired = True
-        for connected in list(self._sockets):
-            with contextlib.suppress(OSError):
-                connected.shutdown(socket.SHUT_RDWR)
-
-    def _guard(self) -> None:
-        while not self.cancelled and time.monotonic() < self.deadline:
-            left = max(self.deadline - time.monotonic(), 0)
-            step = left if self._cancel is None else min(left, _CANCEL_STEP_SECONDS)
-            if self._done.wait(step):
-                return
-        self._cut()
-
-    def __enter__(self) -> "_Watch":
-        self._thread.start()
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        self._done.set()
-        self._thread.join()
-        for connected in self._sockets:  # or the connection would stay open
-            connected.close()
+    def step(self) -> float:
+        """How long a wait may last before it looks here again."""
+        left = self._deadline - time.monotonic()
+        return min(max(left, _SHORTEST_STEP_SECONDS), _CANCEL_STEP_SECONDS)
 
     def check(self) -> None:
-        if self.cancelled:
+        if self._cancel is not None and self._cancel.is_set():
             raise Cancelled("Cancelled.")
-        if self.expired or time.monotonic() > self.deadline:
+        if time.monotonic() > self._deadline:
             raise DownloadError(UNREACHABLE, "timed out")
+
+
+class _InSteps:
+    """A socket that looks at its request's watch while it waits for the server.
+
+    ``http.client`` reads the status line and the headers itself, so nothing else
+    can look in between. Closing the connection from another thread instead does
+    not end a waiting read on every system: Windows goes on waiting.
+    """
+
+    watch: _Watch
+
+    def recv_into(self, *args: Any, **kwargs: Any) -> int:
+        return self._in_steps(functools.partial(super().recv_into, *args, **kwargs))  # type: ignore[misc]
+
+    def _in_steps(self, wait: Callable[[], Any]) -> Any:
+        """Call *wait* again after each step, until the socket's own time-out."""
+        timeout = self.gettimeout()  # type: ignore[attr-defined]
+        end = time.monotonic() + timeout
+        try:
+            while True:
+                self.watch.check()
+                self.settimeout(self.watch.step)  # type: ignore[attr-defined]
+                try:
+                    return wait()
+                except socket.timeout as exc:
+                    # With a number it is the connection that timed out, not the step.
+                    if exc.errno is not None or time.monotonic() >= end:
+                        raise
+        finally:
+            self.settimeout(timeout)  # type: ignore[attr-defined]
+
+
+class _Socket(_InSteps, socket.socket):
+    pass
+
+
+class _TLSSocket(_InSteps, ssl.SSLSocket):
+    def do_handshake(self, block: bool = False) -> None:
+        self._in_steps(super().do_handshake)
 
 
 def _addresses(host: str, port: int, watch: _Watch) -> list:
@@ -138,7 +147,7 @@ def _addresses(host: str, port: int, watch: _Watch) -> list:
         done.set()
 
     threading.Thread(target=_look_up, daemon=True).start()
-    while not done.wait(_CANCEL_STEP_SECONDS):
+    while not done.wait(watch.step):
         watch.check()
     if isinstance(found[0], Exception):
         raise OSError(str(found[0])) from found[0]
@@ -158,7 +167,7 @@ def _wait_until_connected(connecting: socket.socket, timeout: float, watch: _Wat
             watch.check()
             if time.monotonic() >= end:
                 raise socket.timeout("timed out")
-            if selector.select(_CANCEL_STEP_SECONDS):
+            if selector.select(watch.step):
                 break
     error = connecting.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
     if error:
@@ -167,9 +176,9 @@ def _wait_until_connected(connecting: socket.socket, timeout: float, watch: _Wat
 
 def _connect_one(entry: tuple, timeout: float, watch: _Watch) -> socket.socket:
     family, kind, protocol, _, address = entry
-    connecting = socket.socket(family, kind, protocol)
+    connecting = _Socket(family, kind, protocol)
+    connecting.watch = watch
     try:
-        watch.add(connecting)
         connecting.setblocking(False)
         connecting.connect_ex(address)
         _wait_until_connected(connecting, timeout, watch)
@@ -192,7 +201,7 @@ def _connect(watch: _Watch, address: tuple, timeout: float, *_: object) -> socke
 
 
 class _Watched:
-    """A connection the watch can end."""
+    """A connection that ends when its watch says so."""
 
     def __init__(self, *args: object, watch: _Watch, **kwargs: object) -> None:
         super().__init__(*args, **kwargs)
@@ -218,7 +227,8 @@ class _HTTPHandler(urllib.request.HTTPHandler):
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
     def __init__(self, watch: _Watch) -> None:
-        self._tls = client_ssl_context()
+        self._tls = new_client_ssl_context()  # its own: the class below belongs to one request
+        self._tls.sslsocket_class = type("_TLSSocket", (_TLSSocket,), {"watch": watch})
         super().__init__(context=self._tls)
         self._watch = watch
 
@@ -231,7 +241,7 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
 def _network(watch: _Watch) -> Iterator[None]:
     """What the network can do wrong, as a :class:`DownloadError`.
 
-    A connection the watch closed says so as time out or cancel, not as that.
+    A request that ended because of the watch says time out or cancel, not that.
     """
     try:
         yield
@@ -343,14 +353,14 @@ def fetch_bytes(
         DownloadError: The server did not give it.
     """
     data = bytearray()
-    with _Watch(deadline_seconds) as watch:
-        with _open(url, watch, socket_timeout, etag) as response:
-            if response is None:
-                return Fetched(None)
-            for chunk in _chunks(response, watch):
-                data += chunk
-                if len(data) > max_bytes:
-                    break
+    watch = _Watch(deadline_seconds)
+    with _open(url, watch, socket_timeout, etag) as response:
+        if response is None:
+            return Fetched(None)
+        for chunk in _chunks(response, watch):
+            data += chunk
+            if len(data) > max_bytes:
+                break
     return Fetched(bytes(data[:max_bytes + 1]))
 
 
@@ -372,7 +382,8 @@ def download_file(
     partial = destination.with_name(f"{destination.name}.part")
     digest, received = hashlib.sha256(), 0
     try:
-        with _Watch(deadline_seconds, cancel) as watch, _open(url, watch, socket_timeout) as response:
+        watch = _Watch(deadline_seconds, cancel)
+        with _open(url, watch, socket_timeout) as response:
             declared = _declared_length(response)
             if size is not None and declared not in (None, size):
                 raise DownloadError(WRONG_FILE, url.rsplit("/", 1)[-1])
