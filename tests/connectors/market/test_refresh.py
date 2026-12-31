@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import http.client
 import os
@@ -40,6 +41,7 @@ from servonaut.connectors.market import fetch, index_store
 from servonaut.connectors.market.fetch import fetch_package
 from servonaut.connectors.market.index_store import IndexStore
 from servonaut.connectors.market.refresh import MarketRefresh, Refreshed, base_url
+from servonaut.utils import stepped_http
 from servonaut.utils.tls import client_ssl_context
 
 from .fake_host import Answer, serving
@@ -654,7 +656,7 @@ def _hang_in_connect(monkeypatch, release):
             release.wait(timeout)
             return []
 
-    monkeypatch.setattr(download.selectors, "DefaultSelector", _NeverReady)
+    monkeypatch.setattr(stepped_http.selectors, "DefaultSelector", _NeverReady)
 
 
 @pytest.mark.parametrize("hang", [_hang_in_lookup, _hang_in_connect])
@@ -774,6 +776,26 @@ def test_the_time_out_of_a_silent_server_is_kept(host):
         fetch_bytes(f"{host.url}/x", max_bytes=10, deadline_seconds=60, socket_timeout=0.5)
 
     assert 0.4 < time.monotonic() - started < 10 and caught.value.detail == "timed out"
+
+
+def test_an_address_refused_at_once_gives_way_to_the_next(host, monkeypatch):
+    host.answers["/x"] = Answer(b"there")
+    real = socket.getaddrinfo
+    monkeypatch.setattr(download.socket, "getaddrinfo", lambda *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.0.2.1", 9)), *real(*a, **k),
+    ])
+    connect = socket.socket.connect_ex
+
+    def _no_route(connecting, address):
+        if address[0] == "192.0.2.1":
+            return errno.ENETUNREACH  # said at once, and never again by the socket
+        return connect(connecting, address)
+
+    monkeypatch.setattr(stepped_http._Socket, "connect_ex", _no_route, raising=False)
+
+    got = fetch_bytes(f"{host.url}/x", max_bytes=10, deadline_seconds=30, socket_timeout=30)
+
+    assert got.data == b"there"
 
 
 def test_requests_do_not_share_their_tls_setup():

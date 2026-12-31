@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import contextlib
 import socket
+import ssl
 import threading
 import time
-import urllib.request
 from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
+from ipaddress import ip_address
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from servonaut.services import voice_models
 from servonaut.services.update_service import UpdateService
 from servonaut.utils import transfer
+from servonaut.utils.tls import client_ssl_context
 
 _STATUS = b"HTTP/1.1 200 OK\r\n"
 _CHUNKED = _STATUS + b"Transfer-Encoding: chunked\r\n\r\n"
@@ -28,16 +36,48 @@ _TRICKLES = {
 }
 
 
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory) -> Path:
+    """A key and certificate for 127.0.0.1, in one file."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.now(timezone.utc)
+    signed = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(key.public_key()).serial_number(1)
+        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    path = tmp_path_factory.mktemp("tls") / "both.pem"
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ) + signed.public_bytes(serialization.Encoding.PEM)
+    )
+    return path
+
+
 @contextlib.contextmanager
-def _server(at_once: bytes, trickled: bytes = b"") -> Iterator[str]:
+def _server(
+    at_once: bytes, trickled: bytes = b"", *, tls: ssl.SSLContext | None = None,
+    reached: list | None = None,
+) -> Iterator[str]:
     """Answer every request with *at_once*, then *trickled* byte by byte."""
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(0.1)
     stop = threading.Event()
 
     def _answer(connection: socket.socket) -> None:
-        with connection, contextlib.suppress(OSError):
+        with contextlib.suppress(OSError), (
+            tls.wrap_socket(connection, server_side=True) if tls else connection
+        ) as connection:
             connection.recv(4096)
+            if reached is not None:
+                reached.append(True)
             connection.sendall(at_once)
             for byte in trickled:
                 if stop.wait(_STEP):
@@ -52,11 +92,19 @@ def _server(at_once: bytes, trickled: bytes = b"") -> Iterator[str]:
     thread = threading.Thread(target=_serve)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{listener.getsockname()[1]}/file"
+        scheme = "https" if tls else "http"
+        yield f"{scheme}://127.0.0.1:{listener.getsockname()[1]}/file"
     finally:
         stop.set()
         thread.join()
         listener.close()
+
+
+@pytest.fixture(autouse=True, params=["shutdown works", "shutdown does nothing"])
+def _closing_may_end_no_read(request, monkeypatch):
+    """On Windows another thread can't end a waiting read by shutting the socket down."""
+    if request.param == "shutdown does nothing":
+        monkeypatch.setattr(socket.socket, "shutdown", lambda *_: None)
 
 
 @pytest.fixture(autouse=True)
@@ -110,7 +158,7 @@ def test_a_body_without_a_length_cut_at_the_deadline_is_not_complete():
         _ends_in_time(lambda: service._fetch_manifest(url))
 
 
-def test_a_download_that_ends_normally_leaves_no_thread_or_socket(monkeypatch):
+def test_a_download_that_ends_normally_leaves_no_thread_or_watch(monkeypatch):
     watches = []
     original = transfer.DeadlineWatch.__enter__
 
@@ -125,12 +173,11 @@ def test_a_download_that_ends_normally_leaves_no_thread_or_socket(monkeypatch):
 
     (watch,) = watches
     assert not watch.expired
-    assert [held.fileno() for held in watch._sockets] == [-1]
     assert threading.active_count() <= before
     assert transfer._active.watch is None
 
 
-def test_cancel_closes_the_connection():
+def test_cancel_ends_a_waiting_read():
     cancel = threading.Event()
     with _server(_STATUS, b"X-Slow: " + b"a" * 600) as url:
         opener = transfer.build_watched_opener()
@@ -146,22 +193,36 @@ def test_cancel_closes_the_connection():
     assert time.monotonic() - started < _FAR
 
 
-def test_a_replaced_connect_is_given_the_watch():
-    seen = []
+def test_an_expired_watch_stays_expired():
+    watch = transfer.DeadlineWatch(0)
+    watch.restart(60)
+    assert watch.expired
+    with pytest.raises(TimeoutError):
+        watch.check()
 
-    def _connect(watch, address, timeout, source_address):
-        connected = socket.create_connection(address, timeout)
-        watch.add(connected)
-        seen.append(watch)
-        return connected
 
-    with _server(_STATUS + b"Content-Length: 0\r\n\r\n") as url:
-        with transfer.DeadlineWatch(60, connect=_connect) as watch:
-            urllib.request.OpenerDirector.open(
-                transfer.build_watched_opener(), url, timeout=_FAR
-            ).close()
+def test_a_request_without_a_watch_uses_the_shared_context_unchanged():
+    (_, https) = transfer.watched_handlers()
+    assert https._context is client_ssl_context()
 
-    assert seen == [watch]
+
+@pytest.mark.parametrize("what", _TRICKLES)
+def test_a_trickle_over_tls_ends_at_the_deadline(what, certificate, monkeypatch):
+    served_with = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    served_with.load_cert_chain(certificate)
+    monkeypatch.setattr(
+        transfer, "new_client_ssl_context",
+        lambda: ssl.create_default_context(cafile=str(certificate)),
+    )
+    shared = client_ssl_context().sslsocket_class
+    reached = []
+    # Long enough for the handshake, so that the wait that ends is a read.
+    service = UpdateService(manifest_deadline_seconds=2)
+    with _server(*_TRICKLES[what], tls=served_with, reached=reached) as url:
+        _ends_in_time(lambda: service._fetch_manifest(url))
+
+    assert reached  # the handshake was done and the request read
+    assert client_ssl_context().sslsocket_class is shared
 
 
 @pytest.mark.parametrize("what", _TRICKLES)
