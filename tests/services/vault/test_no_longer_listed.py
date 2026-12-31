@@ -9,11 +9,12 @@ import pytest
 
 from servonaut.services.vault import key_holders, upgrade
 from servonaut.services.vault.display import grant_summary, rotation_summary, vault_key_rotated_first
+from servonaut.services.vault.grant_processor import GrantProcessor
 from servonaut.services.vault.local_state import VaultLocalState
 
 from test_formats import BOB
 from test_key_change_refusals import switched_on
-from test_newer_grants import CAROL
+from test_newer_grants import CAROL, Api, Team, client
 from test_newer_rotation import Owner
 from test_rotation_items import ADMIN, MEMBER, OWNER, VAULT_ID, _b64, _Service
 
@@ -236,3 +237,33 @@ async def test_somebody_listed_without_access_at_the_last_read_is_not_named_late
     result = await service.rotation.rotate(VAULT_ID)
 
     assert "no_longer_listed" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", [True, False], ids=["granted", "refused by the service"])
+async def test_somebody_granted_access_here_counts_before_the_next_read(tmp_path: Path, taken: bool) -> None:
+    team = Team((BOB, "awaiting_grant", True))
+    api = Api()
+    here = client(tmp_path, api)
+    vault_id = team.answer["vault_id"]
+    here.verify_vault(team.answer)
+    row = {"recipient_user_id": BOB.user_id}
+    api.answer = {"accepted": [row], "skipped": []} if taken else {
+        "accepted": [], "skipped": [{**row, "reason": "not_eligible"}]}
+
+    await GrantProcessor(here).process_auto_grants(team.answer)
+
+    assert (str(BOB.user_id) in _ids(_held(here._state, vault_id))) is taken
+
+
+def test_a_grant_changes_nobody_elses_entry_and_nothing_after_a_newer_read(tmp_path: Path) -> None:
+    state, vault = VaultLocalState(tmp_path / "state.json"), {"vault_id": VAULT_ID, "roster": _rows(3)}
+    state.update(key_holders.noting(VAULT_ID, {"roster": _rows(2)}, 1))
+    before = _ids(_held(state))
+
+    key_holders.note_granted(state, vault, 1, [3])
+    assert _ids(_held(state)) == before | {"3"}
+    key_holders.note_granted(state, vault, 2, [1])  # made with a version this computer has not read
+    assert _ids(_held(state)) == before | {"3"} and _held(state)["version"] == 1
+    key_holders.note_granted(state, vault, 1, [])
+    assert _ids(_held(state)) == before | {"3"}

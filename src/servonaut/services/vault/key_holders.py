@@ -49,15 +49,40 @@ def note_change(
     vault_id = str(vault["vault_id"])
 
     def put(state: dict[str, Any]) -> None:
-        known = state.get(SECTION)
-        entry = known.get(vault_id) if isinstance(known, Mapping) else None
-        if not (isinstance(entry, Mapping) and entry.get("version") == version):
+        if _version_held(state, vault_id) != version:
             _put(state, vault_id, version, holders, _ids(rows))
 
+    _update(state_store, put)
+
+
+def note_granted(state_store: Any, vault: Mapping[str, Any], version: int, user_ids: Iterable[Any]) -> None:
+    """After a grant run: whoever was given the current key holds it, also before the next read.  Never raises.
+
+    Nobody else's entry changes, and nothing is noted once another version was read.
+    """
+    given = {str(user_id) for user_id in user_ids}
+    holders = [row for row in _rows(vault) or () if str(row.get("user_id")) in given]
+    vault_id = str(vault["vault_id"])
+
+    def put(state: dict[str, Any]) -> None:
+        if _version_held(state, vault_id) in (None, version):
+            _put(state, vault_id, version, holders, _ids(holders))
+
+    if holders:
+        _update(state_store, put)
+
+
+def _version_held(state: Mapping[str, Any], vault_id: str) -> Any:
+    known = state.get(SECTION)
+    entry = known.get(vault_id) if isinstance(known, Mapping) else None
+    return entry.get("version") if isinstance(entry, Mapping) else None
+
+
+def _update(state_store: Any, put: Note) -> None:
     try:
         state_store.update(put)
-    except Exception as exc:  # noqa: BLE001 - the key was changed; the next read notes it
-        logger.warning("Who holds the new vault key was not remembered: %s", type(exc).__name__)
+    except Exception as exc:  # noqa: BLE001 - the service has it; the next read notes it
+        logger.warning("Who holds the vault key was not remembered: %s", type(exc).__name__)
 
 
 def no_longer_listed(state_store: Any, vault: Mapping[str, Any], own_user_id: int) -> list[dict[str, Any]]:
