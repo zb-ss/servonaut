@@ -57,15 +57,15 @@ def _control_regions(screen: Screen) -> tuple[Region, ...]:
 
 async def _open_chat(app: _LayoutHost, pilot: Pilot) -> ChatPanel:
     await pilot.press("f2")
-    await pilot.pause()
-    panel = app.screen.query_one(ChatPanel)
 
+    # The key passes through every parent up to the app: the chat can come after the press returned.
     def input_mounted() -> bool:
         if app._exception is not None:
             raise app._exception
-        return any(editor.is_mounted for editor in panel.query("#chat-input"))
+        return any(editor.is_mounted for editor in app.screen.query("#chat-input"))
 
     await wait_until(input_mounted)
+    panel = app.screen.query_one(ChatPanel)
     editor = panel.query_one("#chat-input", TextArea)
     await wait_until(lambda: app.focused is editor)
     return panel

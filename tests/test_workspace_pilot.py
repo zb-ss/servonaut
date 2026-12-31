@@ -503,6 +503,8 @@ async def test_collapsing_previous_chat_focus_returns_to_primary_content(
             await wait_until(lambda: isinstance(app.screen, ServerActionsScreen))
         screen = app.screen
         await pilot.press("f2")
+        # The key passes through every parent up to the app: the chat can come after the press returned.
+        await wait_until(lambda: bool(screen.query("#chat-input")))
         composer = screen.query_one("#chat-input", TextArea)
         await wait_until(lambda: composer.is_mounted and not screen.query_one(ChatPanel)._collapsed)
         composer.focus()
