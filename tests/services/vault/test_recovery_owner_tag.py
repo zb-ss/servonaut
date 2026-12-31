@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from e2e.harness.fake_cloud import routes_vault_format2, vault_wire
+from e2e.harness.fake_cloud import vault_wire
 from servonaut.services import format2_switch
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import (
@@ -1190,6 +1190,9 @@ async def test_a_tag_vouches_for_no_record_of_another_account(tmp_path: Path) ->
 def test_the_fake_service_takes_a_tag_of_32_bytes_and_only_in_format_2(
     vault_format: int, value: Any, refused: bool,
 ) -> None:
+    pytest.importorskip("aiohttp")  # the refusal is an answer of the fake's web server
+    from e2e.harness.fake_cloud import routes_vault_format2
+
     body = {"owner_tag": value}
     if vault_format == 2:
         body["proof_signature"] = b64(bytes(64))

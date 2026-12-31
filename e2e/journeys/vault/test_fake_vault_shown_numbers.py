@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from e2e.harness.fake_cloud import vault_wire as wire
-from e2e.harness.fake_cloud.routes_vault_format2 import signed_keys_record
+from e2e.harness.fake_cloud.vault_key_records import signed_keys_record
 from e2e.journeys.vault.test_fake_vault_first_recipients import THIRD, computer, join, shared
 from e2e.journeys.vault.test_fake_vault_format2 import MEMBER, OWNER, World
 from servonaut.services.api_client import APIError

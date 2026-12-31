@@ -1,4 +1,7 @@
-"""Encoding and answer helpers shared by the vault fake's modules."""
+"""Encoding and answer helpers shared by the vault fake's modules.
+
+Loads without the web server's package, because unit tests use the encodings.
+"""
 
 from __future__ import annotations
 
@@ -9,11 +12,13 @@ import hmac
 import json
 import struct
 import uuid
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-from aiohttp import web
 from nacl.exceptions import BadSignatureError
 from nacl.signing import VerifyKey
+
+if TYPE_CHECKING:
+    from aiohttp import web
 
 UUID = uuid.UUID
 KEY_BYTES = 32
@@ -88,6 +93,8 @@ def _digest(*values: object) -> bytes:
 
 
 def _error(code: str, message: str, status: int, /, **details: Any) -> web.Response:
+    from aiohttp import web
+
     error: dict[str, Any] = {"code": code, "message": message}
     if details:
         error["details"] = details

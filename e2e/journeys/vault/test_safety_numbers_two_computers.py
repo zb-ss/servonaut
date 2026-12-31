@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from e2e.harness.fake_cloud.routes_vault_format2 import signed_keys_record
+from e2e.harness.fake_cloud.vault_key_records import signed_keys_record
 from e2e.harness.processes import released_app_on_purpose, run_cli
 from e2e.journeys.vault.test_identity_approval import ADMIN_ID, MEMBER_ID, OWNER_ID, on_terminal, start_team
 from servonaut.services.vault.identity_store import IdentityStore

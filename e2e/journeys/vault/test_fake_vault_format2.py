@@ -20,7 +20,8 @@ from nacl.signing import SigningKey, VerifyKey
 
 from e2e.harness.fake_cloud import vault_wire as wire
 from e2e.harness.fake_cloud.routes_vault_discard import discard_message
-from e2e.harness.fake_cloud.routes_vault_format2 import VaultFormat2, public_keys_from_bundle, signed_keys_record
+from e2e.harness.fake_cloud.routes_vault_format2 import VaultFormat2
+from e2e.harness.fake_cloud.vault_key_records import public_keys_from_bundle, signed_keys_record
 from e2e.harness.vault_custody import signed_call
 from servonaut.services.vault.crypto import request_message
 

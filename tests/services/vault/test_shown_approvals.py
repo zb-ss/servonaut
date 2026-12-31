@@ -6,7 +6,7 @@ import hashlib
 
 import pytest
 
-from e2e.harness.fake_cloud.routes_vault_format2 import signed_keys_record
+from e2e.harness.fake_cloud.vault_key_records import signed_keys_record
 from tests.format2_position import only_on
 from tests.services.vault.test_reported_holder import FORMER, SAM, SAM_SEED, _Computer, _identity, _vault
 from servonaut.services.vault import crypto, safety_numbers
