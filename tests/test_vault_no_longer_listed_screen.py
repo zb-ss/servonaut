@@ -262,11 +262,24 @@ def test_a_name_that_begins_like_a_stand_in_is_hidden_whole() -> None:
     app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
     learn(app, "person", "Kim")
     stand_in = scrub_for_demo(app, "Kim")
-    learn(app, "person", f"{stand_in} Zelda")
+    learn(app, "server", f"{stand_in} Zelda")
 
-    shown = scrub_for_demo(app, f"Kim, {stand_in} Zelda, {stand_in}")
+    shown = scrub_for_demo(app, f"Kim and {stand_in} Zelda")
 
-    assert "Zelda" not in shown and shown.startswith(f"{stand_in}, ") and shown.endswith(f", {stand_in}")
+    assert "Kim" not in shown and "Zelda" not in shown and f"{stand_in} " not in shown
+    assert scrub_for_demo(app, shown) == shown
+
+
+def test_a_stand_in_never_spells_a_real_name_with_the_text_after_it() -> None:
+    app = SimpleNamespace(demo_mode=True, redaction_service=RedactionService())
+    learn(app, "key", "10.0.0.1")
+    stand_in = scrub_for_demo(app, "10.0.0.1")
+    learn(app, "key", f"{stand_in}.pem", f"~/.ssh/{stand_in}.pub")
+
+    shown = scrub_for_demo(app, "Use 10.0.0.1.pem or ~/.ssh/10.0.0.1.pub.")
+
+    assert f"{stand_in}.pem" not in shown and f"{stand_in}.pub" not in shown and "10.0.0.1" not in shown
+    assert scrub_for_demo(app, shown) == shown
 
 
 def test_an_address_with_an_apostrophe_is_hidden_whole_and_quotation_marks_stay() -> None:

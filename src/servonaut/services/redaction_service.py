@@ -238,6 +238,8 @@ _APP_NAMES = frozenset({
     "Servonaut", "this computer", "Recovery key", "Identity recovery key",
 })
 _SHORTEST_NAME = 3
+# What the rule for learned names takes for one word.
+_WORD_RE = re.compile(r"[\w-]+")
 Span = tuple[int, int]
 # The rules after the one for learned names, with the group each of them always replaces.
 # Group 0 is for a rule that keeps nothing but fixed words ("/home/").
@@ -380,6 +382,7 @@ class LearnedNames:
         self.aliases: dict[str, str] = {}
         #: Changes whenever something new was learned.
         self.version = 0
+        self._words: set[str] = set()
 
     def learn(self, kind: str, names) -> None:
         """Remember *names*; *kind* ``"key"`` gets a key stand-in, others a name."""
@@ -387,6 +390,7 @@ class LearnedNames:
             if is_learnable_name(name):
                 if name.strip() not in self.names:
                     self.names[name.strip()] = kind
+                    self._words.update(_WORD_RE.findall(name))
                     self.version += 1
             elif isinstance(name, str) and name.strip() and name.strip() not in _APP_NAMES:
                 self.quoted.setdefault(name.strip(), kind)
@@ -404,6 +408,10 @@ class LearnedNames:
             elif plain != primary and plain not in self.names:
                 self.aliases[plain] = primary
             self.learn(kind, [plain])
+
+    def has_word(self, stand_in: str) -> bool:
+        """Whether *stand_in*, or its last word where it is a path, is a word of a name."""
+        return bool(words := _WORD_RE.findall(stand_in)) and words[-1] in self._words
 
     def learn_ids(self, ids) -> None:
         for value in ids:
@@ -519,9 +527,12 @@ class RedactionService:
         self._learned.learn(kind, names)
 
     def _stand_in_for(self, real: str, kind: str) -> str:
-        """One stand-in per learned name, never one that is itself a learned name."""
+        """One stand-in per learned name, never one that is a word of a learned name.
+
+        With the text after it, "prod-key" would else read as a real "prod-key.pem".
+        """
         fake = self._learned_fakes.get(real)
-        if fake is not None and fake not in self._learned.names:
+        if fake is not None and not self._learned.has_word(fake):
             return fake
         primary = self._learned.aliases.get(real)
         if primary is not None and primary in self._learned.names:
@@ -541,7 +552,7 @@ class RedactionService:
         taken |= {self.redact_name(name) for name, of in self._learned.names.items()
                   if of == "server" and name != real}
         fake, number = base, 1
-        while fake in taken:
+        while fake in taken or self._learned.has_word(fake):
             number += 1
             fake = f"{base}-{number}"
         self._learned_fakes[real] = fake
