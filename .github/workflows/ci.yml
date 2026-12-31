@@ -334,8 +334,9 @@ jobs:
           tests/services/vault/test_hybrid_kem_draft_values.py
 
   # The vault tests and journeys again with the newer vault format switched on;
-  # every other job runs with the switch as released. In three parts, each with
-  # its own time limit. Not a required check.
+  # every other job runs with the switch as released. In parts, each with its
+  # own time limit; the screen tests take longest and are split. Not a required
+  # check.
   vault-format-on:
     name: vault format switched on (${{ matrix.part }}) / Python 3.12
     runs-on: ubuntu-latest
@@ -343,7 +344,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [services, screens, journeys]
+        part: [services, screens-1, screens-2, journeys]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -360,9 +361,11 @@ jobs:
           python -m pytest -p tests.format2_on --tb=short -q -n auto
           tests/services/vault tests/test_cli_vault*.py
       - name: Run the vault screen tests
-        if: matrix.part == 'screens'
+        if: startsWith(matrix.part, 'screens-')
+        env:
+          SERVONAUT_TEST_SHARD: ${{ matrix.part == 'screens-1' && '1/2' || '2/2' }}
         run: >-
-          python -m pytest -p tests.format2_on --tb=short -q -n auto
+          python -m pytest -p tests.format2_on -p tests._ci_shard --tb=short -q -n auto
           tests/test_vault_*.py
       - name: Run the vault journeys
         if: matrix.part == 'journeys'

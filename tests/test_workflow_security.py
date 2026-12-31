@@ -619,20 +619,24 @@ def test_ci_runs_the_browser_journeys_in_their_own_job() -> None:
     assert "e2e-artifacts/" in desktop
 
 
-def test_ci_runs_the_switched_on_vault_tests_in_three_parts() -> None:
+def test_ci_runs_the_switched_on_vault_tests_in_parts() -> None:
     job = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["vault-format-on"]
-    assert "part: [services, screens, journeys]" in job
+    assert "part: [services, screens-1, screens-2, journeys]" in job
     assert "fail-fast: false" in job and "timeout-minutes: 45" in job
     assert "vault-format-on-artifacts-${{ matrix.part }}" in job
     runs = {}
     for step in _steps(job):
-        part = re.search(r"if: matrix\.part == '(\w+)'", step)
+        part = re.search(r"if: (?:matrix\.part == |startsWith\(matrix\.part, )'([\w-]+)'", step)
         if part:
             runs[part[1]] = " ".join(step.split())
-    assert sorted(runs) == ["journeys", "screens", "services"]
+    assert sorted(runs) == ["journeys", "screens-", "services"]
     assert all("python -m pytest -p tests.format2_on " in command for command in runs.values())
     assert "tests/services/vault tests/test_cli_vault*.py" in runs["services"]
-    assert "tests/test_vault_*.py" in runs["screens"]
+    assert "tests/test_vault_*.py" in runs["screens-"]
+    # Both halves of the screen tests run, and only they are cut in two.
+    halves = "SERVONAUT_TEST_SHARD: ${{ matrix.part == 'screens-1' && '1/2' || '2/2' }}"
+    assert halves in runs["screens-"] and "-p tests._ci_shard " in runs["screens-"]
+    assert job.count("SERVONAUT_TEST_SHARD") == job.count("tests._ci_shard") == 1
     assert "e2e/journeys/vault e2e/journeys/custody" in runs["journeys"]
     assert '-m "e2e_pr and not e2e_quarantine and not needs_browser"' in runs["journeys"]
 
