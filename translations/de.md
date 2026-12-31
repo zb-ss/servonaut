@@ -177,7 +177,7 @@ here when you had to decide on one.
 | update | aktualisieren, Update |
 | upgrade (plan) | Upgrade |
 | vault | Tresor ("Servonaut-Tresor", "Team-Tresor", "Tresorschlüssel") |
-| verified (a provider) | verifiziert |
+| verified provider (mark of a connector) | Anbieter geprüft (always name the provider: the connector itself was not reviewed; 17 characters at most) |
 | verify | überprüfen |
 | voice input / voice output | Spracheingabe / Sprachausgabe |
 | volume | Volume |
