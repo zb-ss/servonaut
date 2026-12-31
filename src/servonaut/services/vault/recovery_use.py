@@ -628,7 +628,7 @@ async def _change_key(
                 rotation2.DO_NOT_RESET not in result["reason"]):
             said = result["reason"].rstrip(".")
             result["reason"] = f"{said}. {rotation2.DO_NOT_RESET}"
-        if record.key is KeyChange.SENT:
+        if record.key is KeyChange.SENT and not changed_again:
             result["vault_key_changed"] = None  # nobody knows
         if may_help and not changed_again:
             if record.key is KeyChange.SENT:  # no step to take without looking

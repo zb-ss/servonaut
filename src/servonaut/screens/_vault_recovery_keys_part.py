@@ -488,7 +488,7 @@ class RecoveryKeysPart:
     ) -> tuple[str, Optional[str]]:
         """Change the vault key, which is what locks the removed key out; what to say and offer."""
         work.say(tr("Changing the vault key…"))
-        next_step = None
+        next_step: Optional[str] = None
         questions = VaultQuestions(self.app, vault_name=name, show=self.scrub_text, work=work)
         try:
             result = await self._service().rotate(
@@ -500,7 +500,8 @@ class RecoveryKeysPart:
             unknown = any(isinstance(error, VaultKeyChangeUnknown) for error in stopped_by)
             if unknown or any(isinstance(error, VaultKeyChangeSuperseded) for error in stopped_by):
                 said = [tr("Recovery key “{label}” ({key}) was removed.", **named), reason]
-                next_step = tr("Next: Refresh") if unknown else None
+                # Somebody else's change may still have given the removed key the vault key.
+                next_step = tr("Next: Refresh") if unknown else tr("Next: Change vault key")
             elif key_change_of(exc) is KeyChange.SENT:
                 said = [tr("Recovery key “{label}” ({key}) was removed.", **named),
                         tr("It is not known whether the vault key was changed ({reason}).", reason=reason)]

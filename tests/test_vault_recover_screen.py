@@ -286,7 +286,7 @@ async def test_a_key_change_nobody_knows_the_outcome_of_is_left_open() -> None:
         said = await _recovered(app, pilot, screen, "Recovered, but changing the vault key did not finish.")
         assert said.endswith("It is not known yet whether it went through.")
         assert _next(screen) == "Next: Refresh"
-        assert not [notice for notice in notices if "not changed" in notice]
+        assert notices and not [notice for notice in notices if "not changed" in notice]
 
 
 @pytest.mark.asyncio

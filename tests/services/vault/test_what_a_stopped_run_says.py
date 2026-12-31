@@ -361,6 +361,34 @@ async def test_a_key_change_somebody_else_was_faster_with_is_not_left_open(
 
 
 @pytest.mark.asyncio
+async def test_a_recovery_that_finds_the_key_changed_by_somebody_else_leaves_nothing_open(tmp_path: Path) -> None:
+    """The answer is lost and the vault can't be read then; a moment later it shows a change that left us out."""
+    owner = Loser(tmp_path)
+    await owner.lose()
+    answer, sent = owner.service.request_signed, []
+
+    async def request(method: str, path: str, **kwargs: Any) -> Any:
+        sent.append(path)
+        if path.endswith("/rotate"):
+            raise _oops()
+        if len(sent) > 1 and sent[-2].endswith("/rotate"):
+            raise _oops()
+        if any(one.endswith("/rotate") for one in sent) and owner.service.answer["current_version"] == 1:
+            held = owner.service.answer["my_grant"]
+            _overtake(owner)
+            owner.service.answer["my_grant"] = held
+        return await answer(method, path, **kwargs)
+
+    owner.service.request_signed = request
+
+    done = await owner.recover(ask=_no)
+
+    assert "it was changed again while you were recovering" in done["reason"], done
+    assert done["vault_key_changed"] is False and "next" not in done
+    assert "If the vault key was not changed" not in done["reason"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("another", [False, True], ids=["only the typed key", "another key removed first"])
 async def test_a_removal_the_service_refuses_is_not_followed_by_a_key_change_that_cannot_work(
     tmp_path: Path, another: bool,

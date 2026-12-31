@@ -19,7 +19,9 @@ from servonaut.services.vault.crypto_v2 import format_vault_recovery_key
 from servonaut.services.vault.errors import CONTACT_URL, VaultUserError, note_key_change
 from servonaut.services.vault.recovery_key_admin import RemovalRefused
 from servonaut.services.vault.recovery_keys import ShownRecoveryKey
-from servonaut.services.vault.team_vault_client import VaultKeyChangeUnknown, VaultRotationBlockedError
+from servonaut.services.vault.team_vault_client import (
+    VaultKeyChangeSuperseded, VaultKeyChangeUnknown, VaultRotationBlockedError,
+)
 from tests._async_bounds import wait_until
 from tests.test_vault_newer_status import _NewerService, _line, _loaded, _next, _reload
 from tests.test_vault_screen import _StyledVaultHost
@@ -715,6 +717,8 @@ async def test_removing_the_last_key_leads_to_a_new_one() -> None:
          "Next: Change vault key"),
         (VaultKeyChangeUnknown("It is not known whether the vault key changed."),
          "was removed. It is not known whether the vault key changed.", "Next: Refresh"),
+        (VaultKeyChangeSuperseded("The key was changed by somebody else meanwhile."),
+         "was removed. The key was changed by somebody else meanwhile.", "Next: Change vault key"),
         (_wrapped(VaultKeyChangeUnknown("The answer was lost.")),
          "was removed. The answer was lost. “Home” was already removed.", "Next: Refresh"),
         (_answer_lost(),
