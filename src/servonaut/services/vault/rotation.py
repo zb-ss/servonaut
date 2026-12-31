@@ -427,7 +427,7 @@ class RotationService:
         kept = dict(typed or {})  # and what either attempt is shown
         reported_answers: dict[tuple[str, ...], bool] = {}
         # A no given before stands, and one of the first attempt in the second.
-        refused = {
+        answered = {
             RecoveryKeyQuestion(escrow_id, None, None, "owner_unknown", keys_digest=digest): False
             for escrow_id, digest in (turned_down or {}).items()}
         removed_ids = set() if removed_ids is None else removed_ids
@@ -440,7 +440,7 @@ class RotationService:
             try:
                 return self._with_earlier(vault_id, await self._rotate_once(
                     vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
-                    typed=kept, reported_answers=reported_answers, refused=refused,
+                    typed=kept, reported_answers=reported_answers, answered=answered,
                     removed=removed, other_keys=other_keys, taken_back=taken_back, removed_ids=removed_ids,
                     unattended=unattended))
             except Exception as exc:
@@ -450,7 +450,7 @@ class RotationService:
             try:
                 return self._with_earlier(vault_id, await self._rotate_once(
                     vault_id, approval=approval, recovery_key=recovery_key, ask=ask, waits=waits, approved=approved,
-                    typed=kept, reported_answers=reported_answers, refused=refused,
+                    typed=kept, reported_answers=reported_answers, answered=answered,
                     removed=removed, other_keys=other_keys, taken_back=taken_back, removed_ids=removed_ids,
                     unattended=unattended))
             except Exception as exc:
@@ -462,7 +462,9 @@ class RotationService:
                 raise
             if not isinstance(exc, Exception):  # stopped by the person
                 names = [*removed, *other_keys]
-                add_done_before(exc, [*taken_back, *([after_removal(vault_id, names, None)] if names else [])])
+                add_done_before(exc, [
+                    *taken_back, *([after_removal(vault_id, names, None)] if names else []),
+                    *([rotation2.DO_NOT_RESET] if other_keys else [])])
                 raise
             if removed or other_keys:
                 said = after_removal(vault_id, [*removed, *other_keys], exc)
@@ -482,7 +484,7 @@ class RotationService:
         self, vault_id: str, *, approval: Approval | None, recovery_key: RecoveryKeyAnswer | None,
         ask: KeyChangeAnswer | None, waits: _ReadWaits, approved: list[Mapping[str, Any]],
         typed: dict[str, bytes], reported_answers: dict[tuple[str, ...], bool],
-        refused: dict[RecoveryKeyQuestion, bool], removed: list[str],
+        answered: dict[RecoveryKeyQuestion, bool], removed: list[str],
         other_keys: list[str], taken_back: list[str], removed_ids: set[str], unattended: bool = False,
     ) -> dict[str, Any]:
         vault = await self._vaults.get_vault(vault_id)
@@ -497,7 +499,7 @@ class RotationService:
         if rotation2.takes(self._vaults, vault_id):
             result = await rotation2.rotate_once(
                 self, vault, approval=approval, ask=ask, waits=waits, approved=approved, typed=typed,
-                refused=refused, removed=removed, other_removed=other_keys, taken_back=taken_back,
+                answered=answered, removed=removed, other_removed=other_keys, taken_back=taken_back,
                 removed_ids=removed_ids, unattended=unattended)
             result.pop("reported_recovery_keys", None)  # never taken from the service
             return result

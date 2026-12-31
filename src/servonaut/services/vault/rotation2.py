@@ -85,6 +85,9 @@ _OTHER_KEYS_STAY = (
     "ones on your paper, and the service didn't remove it. Remove it with `servonaut vault escrow remove --vault "
     "{vault}`, then run `servonaut vault rotate --vault {vault}`."
 )
+_OTHER_KEYS_UNSURE = (
+    'The recovery key "{label}" is listed with other keys than the ones on your paper, so its removal was asked for.'
+)
 DO_NOT_RESET = "Don't reset your vault identity before the vault key is changed."
 REPORTED_TYPED_KEY = (
     "This recovery key was made with a vault identity that was reported as lost or stolen. Its paper may be lost "
@@ -115,8 +118,8 @@ class _Run:
     unnoted: list[str] = field(default_factory=list)
     #: What to say about recovery keys whose printed key was typed or used.
     key_notes: list[str] = field(default_factory=list)
-    #: The recovery keys the person turned down; kept across attempts.
-    refused: dict[RecoveryKeyQuestion, bool] = field(default_factory=dict)
+    #: What the person said about recovery keys; kept across attempts, and there only a no stands.
+    answered: dict[RecoveryKeyQuestion, bool] = field(default_factory=dict)
     #: The keys already removed, by name, for what is said when the change then stops; kept across attempts.
     removed: list[str] = field(default_factory=list)
     #: Those removed because they were listed with other keys.
@@ -152,7 +155,7 @@ class _Run:
 
 async def rotate_once(
     service: Any, vault: Mapping[str, Any], *, approval: Any, ask: KeyChangeAnswer | None, waits: Any,
-    approved: list[Any], typed: dict[str, bytes], refused: dict[RecoveryKeyQuestion, bool], removed: list[str],
+    approved: list[Any], typed: dict[str, bytes], answered: dict[RecoveryKeyQuestion, bool], removed: list[str],
     other_removed: list[str], taken_back: list[str], removed_ids: set[str], unattended: bool = False,
 ) -> dict[str, Any]:
     """Give a vault of the newer format a new key version.
@@ -168,7 +171,7 @@ async def rotate_once(
         raise VaultRotationBlockedError(f"{_NOT_CHANGED}unlock your vault identity first.")
     identity = current_identity(client._identity_store)
     run = _Run(service, client, vault, client.newer_chain(str(vault["vault_id"])), me, ask, typed=typed,
-               refused=refused, removed=removed, other_removed=other_removed, taken_back=taken_back,
+               answered=answered, removed=removed, other_removed=other_removed, taken_back=taken_back,
                removed_ids=removed_ids)
     run.settle()
     _ask_everybody_after_recovery(run)
@@ -452,7 +455,7 @@ def kept_unasked(client: Any, vault: Mapping[str, Any], me: OwnIdentity) -> dict
 
 async def _recovery_keys(run: _Run) -> RecoveryRotation:
     """Which keys the new version is sealed to; asks, then removes what has to go."""
-    answers = dict(run.refused)
+    answers = {question: said for question, said in run.answered.items() if said is False}
     put_off: set[str] = set()
     if run.ask is None and (still := noted_still_listed(run.client, run.vault, run.me.user_id)):
         raise VaultRotationBlockedError(
@@ -463,9 +466,7 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
         plan = _plan(run, answers)
         if plan.step is RotationStep.ASK:
             for question in plan.questions:
-                answers[question] = await _decide(run, question)
-                if not answers[question]:
-                    run.refused[question] = False
+                answers[question] = run.answered[question] = await _decide(run, question)
             continue
         if plan.step is RotationStep.ASK_OWNER:
             raise VaultRotationBlockedError(
@@ -481,8 +482,8 @@ async def _recovery_keys(run: _Run) -> RecoveryRotation:
                 run.key_notes.append(REPORTED_TYPED_KEY)
             run.key_notes += [
                 another_stays(key.escrow_id) for key in plan.seal
-                if another_than_declined(
-                    answers, key.escrow_id, recovery_keys_digest(key.public_key, key.proof_public_key))]
+                if key.escrow_id in plan.proven and another_than_declined(
+                    run.answered, key.escrow_id, recovery_keys_digest(key.public_key, key.proof_public_key))]
             return plan
         # One at a time, each on its own read, and only if the plan still says so: a no is for the
         # public keys that were asked about, and another key under the same id is asked about anew.
@@ -650,6 +651,11 @@ def listed_label(vault: Mapping[str, Any], escrow_id: str) -> str:
 
 def other_keys_removed_note(label: str, vault_id: str) -> str:
     return _OTHER_KEYS_REMOVED.format(label=label, vault=terminal_safe(vault_id))
+
+
+def other_keys_unsure_note(label: str) -> str:
+    """The service did not confirm that the key was removed."""
+    return _OTHER_KEYS_UNSURE.format(label=label)
 
 
 # --- The new version ------------------------------------------------------------

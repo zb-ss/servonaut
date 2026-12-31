@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -11,12 +12,17 @@ import pytest
 from servonaut.services.api_client import APIError
 from servonaut.services.vault import recovery_setup
 from servonaut.services.vault.errors import done_before, vault_failure_reason
+from servonaut.services.vault.formats import TWO
 from servonaut.services.vault.recovery_key_admin import remove_key
+from servonaut.services.vault.recovery_key_v2 import listed_digests
 
 from tests.services.vault.fake_state import no_reset
+from test_formats import BOB
+from test_newer_grants import keyed
 from test_newer_rotation import VAULT
 from test_recovery_owner_tag import sent_and_lost
 from test_recovery_setup import Maker
+from test_recovery_typed_key import list_other_keys, serve
 from test_recovery_use import Loser
 
 #: No run here sends more requests than this.
@@ -69,6 +75,14 @@ async def _recovery(path: Path) -> Run:
     return owner, other, lambda: owner.recover(ask=_no)
 
 
+async def _recovery_with_another_listed(path: Path) -> Run:
+    """The key that is typed is listed with other public keys from the recovery on."""
+    owner = Loser(path)
+    await owner.lose()
+    serve(owner, after_recover=lambda: list_other_keys(owner))
+    return owner, owner.key, lambda: owner.recover(ask=_no)
+
+
 def _no(question: Any) -> bool:
     return question.recovery is None  # yes to everything else
 
@@ -98,10 +112,12 @@ def _said(outcome: Any) -> str:
 @pytest.mark.parametrize("answer_lost", [False, True], ids=["not sent", "answer lost"])
 @pytest.mark.parametrize("failure", [
     KeyboardInterrupt, lambda: APIError(status=500, code="server_error", message="oops"),
-], ids=["ctrl-c", "error"])
+    lambda: APIError(status=409, code="version_conflict", message="changed"),
+    lambda: APIError(status=403, code="forbidden", message="no"),
+], ids=["ctrl-c", "error", "conflict", "refusal"])
 @pytest.mark.parametrize("prepare", [
     _new_key, _new_key_after_a_lost_grant, _later_run, _key_change, _key_change_after_a_lost_grant, _removal,
-    _recovery,
+    _recovery, _recovery_with_another_listed,
 ], ids=lambda made: made.__name__.strip("_"))
 async def test_a_run_that_stops_anywhere_is_honest_about_removed_keys(
     tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]], failure: Callable[[], BaseException],
@@ -110,6 +126,7 @@ async def test_a_run_that_stops_anywhere_is_honest_about_removed_keys(
     wrong: list[str] = []
     for stop_at in range(MOST):
         maker, key, run = await prepare(tmp_path / str(stop_at))
+        name = next(row["label"] for row in maker.keys() if row["escrow_id"] == key)
         send, sent = maker.service.request_signed, []
 
         async def request(method: str, path: str, **kwargs: Any) -> Any:
@@ -130,11 +147,12 @@ async def test_a_run_that_stops_anywhere_is_honest_about_removed_keys(
         at = f"{stop_at} {sent[stop_at] if len(sent) > stop_at else 'not stopped'}: {type(outcome).__name__}: {said}"
         # A finished key change did what the person said about this very key.
         as_told = prepare is _key_change and isinstance(outcome, dict)
-        if gone and not as_told and key[:8] not in said and '"old sheet"' not in said and not reported:
+        if gone and not as_told and key[:8] not in said and f'"{name}"' not in said and not reported:
             wrong.append(f"not named: {at}")
         if not gone and (reported or CERTAIN.search(said)):
             wrong.append(f"still listed: {at}")
         if len(sent) <= stop_at:
+            assert ("DELETE", f"/escrow/{key}") in sent, "nothing stopped this run, and it removed nothing"
             break
     else:
         pytest.fail("the run sends more requests than this test stops at")
@@ -142,33 +160,82 @@ async def test_a_run_that_stops_anywhere_is_honest_about_removed_keys(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("conflict", [False, True], ids=["at once", "after a conflict"])
+@pytest.mark.parametrize("other", ["has the vault key", "has no vault key", "of somebody unknown"])
 @pytest.mark.parametrize("prepare", [_new_key, _key_change, _recovery], ids=lambda made: made.__name__.strip("_"))
-async def test_a_key_that_has_the_vault_key_by_then_is_not_called_removed(
-    tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]],
+async def test_another_key_under_a_declined_id_is_described_as_it_is(
+    tmp_path: Path, prepare: Callable[[Path], Awaitable[Run]], other: str, conflict: bool,
 ) -> None:
+    """The first key is turned down and the other one, listed from any request on, is kept when asked about."""
     wrong: list[str] = []
+    asked_again = had_one = 0
     for swap_at in range(MOST):
-        maker, key, run = await prepare(tmp_path / str(swap_at))
-        send, sent = maker.service.request_signed, []
+        maker, key, _run = await prepare(tmp_path / str(swap_at))
+        first, asked, paper = listed_digests(maker.keys())[key], [], []
+        send, sent, conflicts = maker.service.request_signed, [], [conflict]
 
         async def request(method: str, path: str, **kwargs: Any) -> Any:
             sent.append((method, path.rsplit(VAULT, 1)[-1]))
+            if path.endswith("/rotate") and conflicts and conflicts.pop():
+                raise APIError(status=409, code="version_conflict", message="changed")
             answer = await send(method, path, **kwargs)
             if len(sent) - 1 == swap_at and key in [row["escrow_id"] for row in maker.keys()]:
-                maker.list_another_under(key)
+                paper.append(_list_another(maker, key, other))
             return answer
+
+        def ask(question: Any) -> Any:
+            if question.recovery is None:
+                return True
+            asked.append(question.recovery.keys_digest)
+            if question.recovery.keys_digest == first:
+                return False
+            return paper[-1] if question.type_to_keep else True
 
         maker.service.request_signed = request
         try:
-            outcome = await run()
+            outcome = await _again(prepare, maker, ask)
         except Exception as exc:  # noqa: BLE001 - what it says is judged
             outcome = exc
         said, removed = _said(outcome), ("DELETE", f"/escrow/{key}") in sent
         reported = isinstance(outcome, dict) and key in outcome.get("recovery_keys_removed", ())
+        at = f"{swap_at}: {type(outcome).__name__}: {said}"
         if not removed and (reported or CERTAIN.search(said)):
-            wrong.append(f"{swap_at}: {type(outcome).__name__}: {said}")
+            wrong.append(f"not removed: {at}")
+        had_it = "It already had the vault key" in said
+        agreed = bool(set(asked) - {first})
+        asked_again += agreed
+        had_one += had_it
+        if had_it and (other != "has the vault key" or agreed):
+            wrong.append(f"did not have it, or was agreed to: {at}")
         if len(sent) <= swap_at:
             break
     else:
         pytest.fail("the run sends more requests than this test looks at")
     assert not wrong, "\n".join(wrong)
+    assert had_one if other == "has the vault key" else asked_again, "this never came up"
+
+
+def _list_another(maker: Maker, key: str, other: str) -> str | None:
+    """List another key under the id of *key*; its paper, where that has to be typed."""
+    if other != "of somebody unknown":
+        maker.list_another_under(key)
+        if other == "has no vault key":
+            next(row for row in maker.keys() if row["escrow_id"] == key)["grant_proof"] = None
+        return None
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(uuid, "uuid4", lambda: uuid.UUID(key))
+        made = TWO.new_recovery_key(vault_id=VAULT, label="another paper", owner=BOB)
+    maker.service.answer["identities"][BOB.identity_id] = keyed(BOB)
+    listed = {**made.body, "owner_identity_id": BOB.identity_id, "revoked_at": None, "grant_proof": None,
+              "granted_version": None}
+    maker.service.answer["escrow"] = [listed if row["escrow_id"] == key else row for row in maker.keys()]
+    return made.display
+
+
+def _again(prepare: Any, maker: Any, ask: Any) -> Awaitable[Any]:
+    """The same run as *prepare* gives, with other answers."""
+    if prepare is _new_key:
+        return maker.make("spare", ask=ask)
+    if prepare is _key_change:
+        return maker.rotation.rotate(VAULT, ask=ask)
+    return maker.recover(ask=ask)

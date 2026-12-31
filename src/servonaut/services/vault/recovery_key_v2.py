@@ -581,6 +581,8 @@ class RecoveryRotation:
     other_keys: tuple[str, ...] = ()
     #: A typed or used key is kept although the identity that registered it was reported.
     reported_typed: bool = False
+    #: Those of ``seal`` that have the current vault key already, by a proof that was checked.
+    proven: frozenset[str] = frozenset()
 
 
 def _proven(record: Mapping[str, Any], chain: VerifiedChain, key: VerifiedRecoveryKey, signers: Signers) -> bool:
@@ -832,7 +834,7 @@ def recovery_keys_at_rotation(
     pinned = {owner.identity_id: owner for owner in owners}
     answers = _require_answers(answers)
     seal, questions, declined, left_out, signed_keys = [], [], [], [], []
-    other_keys, reported_typed = [], False
+    other_keys, reported_typed, proven = [], False, set()
     for escrow_id, record, differing in _live(records):
         used = note is not None and escrow_id == note.escrow_id
         digest, before = _listed_digest(record), known.get(escrow_id)
@@ -884,7 +886,8 @@ def recovery_keys_at_rotation(
         else:
             key, label = signed, signed.label
             try:
-                unasked = _proven(signed_as, chain, key, signers)
+                if unasked := _proven(signed_as, chain, key, signers):
+                    proven.add(escrow_id)
             except (VaultRefused, crypto.VaultCryptoError):
                 # The key is the owner's; only the note of who gave it access is wrong.
                 problem = "grant_proof_invalid"
@@ -919,7 +922,7 @@ def recovery_keys_at_rotation(
     verified = tuple(key for key in signed_keys if key.escrow_id in kept or key.escrow_id in known)
     return RecoveryRotation(
         step, sealed, tuple(questions), tuple(declined), tuple(left_out), verified, tuple(other_keys),
-        reported_typed)
+        reported_typed, frozenset(proven & {key.escrow_id for key in sealed}))
 
 
 def require_rotated_since(recovery: Recovery, chain: VerifiedChain) -> None:

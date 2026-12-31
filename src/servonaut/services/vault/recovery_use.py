@@ -552,7 +552,8 @@ async def _change_key(
         notes.append(rotation2.REPORTED_TYPED_KEY)
     elif not found.recovery.owner_verified and found.problem is None:
         notes.append(_UNKNOWN_OWNER.format(label=f'"{quoted_label(label)}"'))
-    other_proof = tag_lost = False
+    other_proof = tag_lost = unsure = False
+    owed_before = _removal_sent(service._vaults, vault_id, found.escrow_id)
     try:
         case = await _require_an_item_opens(service, vault_id, ask)
         other_proof = _lists_another_proof_key(case, found)
@@ -570,12 +571,16 @@ async def _change_key(
         if reason == type(exc).__name__:  # never a class name as the reason
             reason = str(exc) if isinstance(exc, VaultStateError) else _STOPPED
         result["reason"] = _CHANGED_AGAIN.format(vault=terminal_safe(vault_id)) if changed_again else reason
-        if _removal_sent(service._vaults, vault_id, found.escrow_id):
+        gone = found.escrow_id in removed
+        asked_for = gone or _removal_sent(service._vaults, vault_id, found.escrow_id)
+        unsure = asked_for and not gone and not owed_before  # asked for in this run, and nobody confirmed it
+        if gone:
             notes.append(rotation2.other_keys_removed_note(quoted_label(label), vault_id))
-            if rotation2.DO_NOT_RESET not in result["reason"]:
-                said = result["reason"].rstrip(".")
-                result["reason"] = f"{said}. {rotation2.DO_NOT_RESET}"
-            removed.add(found.escrow_id)
+        elif unsure:
+            notes.append(rotation2.other_keys_unsure_note(quoted_label(label)))
+        if asked_for and rotation2.DO_NOT_RESET not in result["reason"]:
+            said = result["reason"].rstrip(".")
+            result["reason"] = f"{said}. {rotation2.DO_NOT_RESET}"
         # A key change would stop at the first item, or at the new version.
         if not isinstance(exc, (VaultNoItemOpensError, rotation2.OtherKeysNotRemovedError)) and not changed_again:
             result["next"] = f"servonaut vault rotate --vault {terminal_safe(vault_id)}"
@@ -587,7 +592,7 @@ async def _change_key(
         result["rotation"] = rotated
     if removed:
         result["recovery_keys_removed"] = sorted(removed)
-    if tag_lost and found.escrow_id not in result.get("recovery_keys_removed", ()):
+    if tag_lost and not unsure and found.escrow_id not in removed:
         notes.append(_TAG_NOT_KEPT)
     notes = [*take_recognised(service._vaults, vault_id), *notes]
     if other_proof:
@@ -599,7 +604,7 @@ async def _change_key(
 
 
 def _removal_sent(client: Any, vault_id: str, escrow_id: str) -> bool:
-    """Whether the typed key itself was removed and the change that follows is still owed."""
+    """Whether the removal of the typed key itself was asked for and the change that follows is still owed."""
     me = own_identity(client)
     owed = None if me is None else client._state.removal_rotation_owed(vault_id, me.user_id)
     return owed is not None and escrow_id in owed.escrow_ids
