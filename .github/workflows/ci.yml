@@ -680,7 +680,7 @@ jobs:
   native-runtime:
     name: ${{ matrix.os }} / Python 3.12 focused runtime
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60  # the connector tests alone take half an hour on the slowest one
     strategy:
       fail-fast: false
       matrix:
@@ -718,14 +718,11 @@ jobs:
           tests/packaging/test_standalone_sbom_normalize.py::test_native_windows_generation_normalizes_full_syft_file_component_path
 
       # Connectors are processes: how they start and end differs per system.
-      # The checks of `servonaut connector test` take ten minutes. Between the
-      # two Macs only the processor differs, so the slower one leaves them out.
       - name: Run native connector tests
         run: >-
           python -m pytest --tb=short -q --timeout=120
           tests/connectors
           tests/desktop/test_process_tree.py
-          ${{ matrix.os == 'macos-15-intel' && '--ignore=tests/connectors/suite' || '' }}
 
       - name: Run native Windows process containment test
         if: runner.os == 'Windows'
