@@ -127,20 +127,24 @@ class _Progress:
 
 
 @contextmanager
-def _ctrl_c_noted() -> Iterator[List[int]]:
-    """Ctrl+C adds to this list instead of breaking off whatever runs right then.
-
-    A list, because the handler may run while this thread holds the lock of an event.
-    """
-    presses: List[int] = []
+def _on_ctrl_c(stop: Callable[[], None]) -> Iterator[None]:
+    """Ctrl+C calls *stop*, once, instead of breaking off whatever runs right then."""
     before = signal.getsignal(signal.SIGINT)
     main = threading.current_thread() is threading.main_thread()
     if not main or before in (None, signal.SIG_IGN):  # not ours to change, or switched off on purpose
-        yield presses
+        yield
         return
-    signal.signal(signal.SIGINT, lambda number, _frame: presses.append(number))
+    pressed = False
+
+    def handler(_number: int, _frame: object) -> None:
+        nonlocal pressed
+        if not pressed:  # a second press may land in here
+            pressed = True
+            stop()
+
+    signal.signal(signal.SIGINT, handler)
     try:
-        yield presses
+        yield
     finally:
         signal.signal(signal.SIGINT, before)
 
@@ -157,12 +161,15 @@ def _cancellable(work: Callable[[threading.Event], object]) -> object:
         finally:
             finished.set()
 
-    with _ctrl_c_noted() as presses:
+    def stop() -> None:
+        # At once: until then the work could still finish what it is asked to drop.
+        cancel.set()
+        print(f"\n{text.STOPPING}", flush=True)
+
+    with _on_ctrl_c(stop):
         threading.Thread(target=run, name="connector-install").start()
-        while not finished.wait(_POLL_SECONDS):
-            if presses and not cancel.is_set():
-                cancel.set()
-                print(f"\n{text.STOPPING}", flush=True)
+        while not finished.is_set():
+            time.sleep(_POLL_SECONDS)  # on Windows Ctrl+C breaks into a sleep, but not into ``wait``
     error = outcome.get("error")
     if error is None:
         return outcome.get("value")

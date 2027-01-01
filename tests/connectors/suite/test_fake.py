@@ -17,8 +17,8 @@ from servonaut.connectors.suite.project import install_command
 
 @pytest.mark.skipif(os.name != "posix", reason="process groups")
 @pytest.mark.parametrize("returncode, alive, sent", [
-    (None, True, [signal.SIGKILL]),
-    (0, True, [0, signal.SIGKILL]),
+    (None, True, ["SIGKILL"]),  # by name: Windows reads this line too and has no such signal
+    (0, True, [0, "SIGKILL"]),
     (0, False, [0]),
 ])
 def test_an_empty_group_of_an_ended_process_gets_no_signal(
@@ -33,7 +33,7 @@ def test_an_empty_group_of_an_ended_process_gets_no_signal(
 
     monkeypatch.setattr(os, "killpg", killpg)
     end_group(SimpleNamespace(pid=4242, returncode=returncode))
-    assert signals == sent
+    assert signals == [getattr(signal, item) if item else 0 for item in sent]
 
 
 _SEEN = (

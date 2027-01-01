@@ -425,6 +425,31 @@ def test_ctrl_c_while_the_work_is_being_started(interrupts, monkeypatch, capsys,
     assert signal.getsignal(signal.SIGINT) is handler
 
 
+def test_ctrl_c_reaches_the_work_at_once(interrupts, monkeypatch, capsys):
+    """The work may be one step from its end: a stop that is passed on later can come too late."""
+    given, known = [], []
+    started, go_on = threading.Event(), threading.Event()
+
+    def work(cancel: threading.Event) -> None:
+        given.append(cancel)
+        started.set()
+        go_on.wait(10)
+
+    def pressed_twice(_seconds: float) -> None:
+        if not known:
+            assert started.wait(10)
+            signal.raise_signal(signal.SIGINT)
+            known.append(given[0].is_set())
+            signal.raise_signal(signal.SIGINT)
+            go_on.set()
+
+    monkeypatch.setattr(connector_market.time, "sleep", pressed_twice)
+
+    connector_market._cancellable(work)
+
+    assert known == [True] and capsys.readouterr().out.count(text.STOPPING) == 1
+
+
 def test_ctrl_c_stays_switched_off_where_it_was(interrupts):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
