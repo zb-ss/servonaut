@@ -1,0 +1,92 @@
+contract = 1
+id = "{{publisher}}/{{family}}"
+family = "{{family}}"
+title = {{title_toml}}
+version = "0.1.0"
+summary = {{summary_toml}}
+license = "{{license}}"
+{{^sourced}}
+# Change this to the address of your source code.
+{{/sourced}}
+source = "{{source}}"
+{{#power}}
+capabilities = ["list", "state", "power.start", "power.stop", "power.reboot"]
+{{/power}}
+{{^power}}
+capabilities = ["list", "state"]
+{{/power}}
+# Every host the connector contacts.
+{{#fixed}}
+hosts = ["api.{{family}}.test"]
+{{/fixed}}
+{{#own}}
+hosts = ["{api_url}"]
+{{/own}}
+
+[runtime]
+python = ">=3.11"
+module = "{{package}}"
+
+{{#own}}
+[[settings]]
+key = "api_url"
+label = "API address"
+kind = "url"
+env = "{{env}}_API_URL"
+required = true
+help = "The https address of your panel's API, for example https://panel.example.com/api/v1."
+
+{{/own}}
+{{#token}}
+[[settings]]
+key = "token"
+label = "API token"
+kind = "secret"
+env = "{{env}}_TOKEN"
+required = true
+help = "Where the token is made in the provider's console, and which rights it needs."
+
+{{/token}}
+{{#basic}}
+[[settings]]
+key = "user"
+label = "User name"
+kind = "text"
+env = "{{env}}_USER"
+required = true
+help = "The user name of the API account."
+
+[[settings]]
+key = "password"
+label = "API password"
+kind = "secret"
+env = "{{env}}_PASSWORD"
+required = true
+help = "Where the password is set in the provider's console, and which rights it needs."
+
+{{/basic}}
+{{#signed}}
+[[settings]]
+key = "access_key"
+label = "Access key"
+kind = "text"
+env = "{{env}}_ACCESS_KEY"
+required = true
+help = "The public half of the API key."
+
+[[settings]]
+key = "secret_key"
+label = "Secret key"
+kind = "secret"
+env = "{{env}}_SECRET_KEY"
+required = true
+help = "The secret half of the API key, shown once when the key is made."
+
+{{/signed}}
+[[settings]]
+key = "regions"
+label = "Regions"
+kind = "list"
+env = "{{env}}_REGIONS"
+required = false
+help = "The regions to list. Empty: all of them."

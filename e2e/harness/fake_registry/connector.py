@@ -102,30 +102,37 @@ async def delete_snapshot(id: str) -> str:
 
 
 def _source(version: str) -> str:
-    source = (fake_connector.FOLDER / f"{MODULE}.py").read_text(encoding="utf-8")
+    source = (fake_connector.FOLDER / "__init__.py").read_text(encoding="utf-8")
     source = source.replace(f'VERSION = "{OLD}"', f"VERSION = {version!r}")
     extra = _READ_TOOL + (_DELETE_TOOL if version == NEW else "")
-    return source.replace("\nif __name__", f"{extra}\nif __name__")
+    return f"{source}{extra}"
 
 
 def _code(version: str) -> str:
     # The lock file's requirements have to be there, or the connector fails.
     needs = "".join(f"import {wheel.name.replace('-', '_')}\n" for wheel in WHEELS)
-    return _source(version).replace("\nif __name__", f"\n{needs}\nif __name__")
+    return f"{_source(version)}\n{needs}"
 
 
-def write_folder_copy(folder: Path) -> None:
-    """The first version as a folder of source, as somebody would add it by hand."""
+def _starter() -> str:
+    return f"from {MODULE} import main\n\nmain()\n"
+
+
+def write_folder_copy(directory: Path) -> Path:
+    """The first version as a folder of source below *directory*, as somebody would add it by hand."""
+    folder = directory / MODULE
     folder.mkdir(parents=True)
     (folder / "connector.toml").write_text(manifest_of(OLD), encoding="utf-8")
-    (folder / f"{MODULE}.py").write_text(_source(OLD), encoding="utf-8")
+    (folder / "__init__.py").write_text(_source(OLD), encoding="utf-8")
+    (folder / "__main__.py").write_text(_starter(), encoding="utf-8")
+    return folder
 
 
 def wheel_of(version: str) -> bytes:
     info = f"{MODULE}-{version}.dist-info"
     return zipped({
         f"{MODULE}/__init__.py": _code(version).encode("utf-8"),
-        f"{MODULE}/__main__.py": f"from {MODULE} import main\n\nmain()\n".encode(),
+        f"{MODULE}/__main__.py": _starter().encode("utf-8"),
         f"{MODULE}/connector.toml": manifest_of(version).encode("utf-8"),
         f"{info}/METADATA": f"Name: {MODULE}\nVersion: {version}\n".encode(),
         f"{info}/RECORD": b"",

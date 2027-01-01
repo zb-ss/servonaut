@@ -9,6 +9,9 @@ import sysconfig
 import venv
 from dataclasses import replace
 from pathlib import Path
+from typing import Sequence
+
+import pytest
 
 from servonaut.config.schema import AppConfig
 from servonaut.connectors.launch import LaunchSpec
@@ -92,6 +95,24 @@ def hostile_environment(root: Path, case: str = "good", starts: str = "") -> str
     )
     folder, name = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
     return str(root / folder / name)
+
+
+def borrow_libraries(root: Path, folders: Sequence[Path], names: Sequence[str]) -> None:
+    """Put *folders* and the packages *names* of the tests on the path of an environment.
+
+    Nothing is downloaded. Skips the test when one of the packages is missing.
+    """
+    paths = {"base": str(root), "platbase": str(root)}
+    libraries = [pytest.importorskip(name) for name in names]
+    found = dict.fromkeys(str(Path(item.__file__).parents[1]) for item in libraries)
+    if os.name == "nt":  # pywin32, which mcp needs, has a path file of its own
+        lines = [f"import site; site.addsitedir({path!r})" for path in found]
+    else:
+        lines = list(found)
+    site = Path(sysconfig.get_path("purelib", vars=paths))
+    (site / "borrowed.pth").write_text(
+        "\n".join([*map(str, folders), *lines]) + "\n", encoding="utf-8",
+    )
 
 
 def child_environment(home: Path, *python_path: Path) -> dict:

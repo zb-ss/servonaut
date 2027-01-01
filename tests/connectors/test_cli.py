@@ -35,6 +35,7 @@ from servonaut.connectors.store import (
     default_root,
     index_record,
 )
+from servonaut.connectors.suite import project
 from servonaut.mcp.tool_schemas import TOOL_SCHEMAS
 from servonaut.services.cache_service import CacheService
 from servonaut.services.custom_server_service import CustomServerService
@@ -195,7 +196,7 @@ def test_run_asks_the_version_with_what_a_connector_gets(cli, monkeypatch):
         seen.append(options["env"])
         return real(command, **options)
 
-    monkeypatch.setattr(connector_cli.subprocess, "run", recorded)
+    monkeypatch.setattr(project.subprocess, "run", recorded)
     assert cli.run()[0] == 0
     assert seen == [system_variables(os.environ, os.name)]
 
@@ -720,12 +721,12 @@ def _servonaut(tmp_path: Path, *words: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_the_command_is_wired_and_not_listed_in_the_help(tmp_path):
+def test_the_command_is_wired_and_listed_in_the_help(tmp_path):
     done = _servonaut(tmp_path, "connector", "list")
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout == "No connector is added.\n"
     helped = _servonaut(tmp_path, "--help").stdout
-    assert not [line for line in helped.splitlines() if line.strip().startswith("connector ")]
+    assert [line for line in helped.splitlines() if line.strip().startswith("connector ")]
 
 
 def _from_the_list(cli) -> None:

@@ -1,0 +1,140 @@
+# Building this connector
+
+You are turning a provider's API documentation into a connector for Servonaut. This project already works: it is a
+complete connector for a made-up provider, with a stand-in for its API and passing tests. Your job is to change it, in
+small steps and with the tests passing after each step, until it is a connector for the real provider.
+
+Read `README.md` and `docs/evidence.md` before you write anything.
+
+## The one rule
+
+**Never invent an endpoint, a field, a status word, a header or a limit.** Everything this connector says about the
+provider's API must be written in the provider's documentation, and you must be able to point at the place. If the
+documentation does not say it, you do not know it. Then:
+
+1. Look again: the API reference, the authentication page, the page on limits, the page on errors, an OpenAPI file.
+2. If it is still missing, stop and ask the person. Say exactly what is missing and what you need.
+3. Never fill the gap with what another provider does, what "usually" works, or what you remember about this one.
+
+A connector with a guessed endpoint passes every test here, because the stand-in was written from the same guess. It
+fails for the first real user. The tests can't protect you from this. Only the documentation can.
+
+One other source counts, only where the documentation is silent: the provider's own public client code. Put such a
+claim in a second table in `docs/evidence.md`, "From the provider's own client code, not from its documentation", say
+it in the README when a user would notice, and ask the person where code and documentation disagree. No documented
+error statuses is no question for them: say so, keep the helper's meanings, and that only a real account confirms.
+
+## Ask the person first
+
+Before you change code, ask for whatever of this you do not have:
+
+- The address of the API documentation, or the files. Which version of the API, if there are several.
+- How one signs in: a token, a key and a secret, a signed request? Where does a customer create the credential, and
+  which rights does it need for reading and for starting and stopping servers?
+- Is the API address the same for everyone, or does each customer have their own (a self-hosted panel)?
+- Should the connector start, stop and reboot servers, or only list them?
+- Do they have an account you can use for a read-only test at the end? You never need the credential yourself: the
+  person types it into the test command.
+- Which publisher name should it carry: their own, a company's, or `community`? Publishing is not open yet; what
+  the name means is described at <{{own_name_url}}>.
+
+Do not ask for anything you can read in the documentation.
+
+The order: run `servonaut connector new <family> --yes` (--yes is needed without a terminal), read the provider's page
+on access, ask the person, then change what they answered differently. This project is already made, so go on from
+reading that page. For signing in change `auth=`, the settings and the stand-in's `accounts`, `credential_in` and
+`authorization`; without power actions the capabilities, the function, its test and its route. Before you say you are
+done, the person must have answered whether the connector may start, stop and reboot: these act on real servers. Without an answer, take the
+power actions out and say so. Publisher `community`, the title, MIT and `source` have defaults: report them.
+
+## How to work
+
+Work in this order. Run `pytest` after every step, and `servonaut connector test .` after every numbered part.
+
+1. **Write the evidence first.** Fill `docs/evidence.md`: one row for each thing you will use. Columns: what you
+   claim, where the documentation says it (address and heading), the exact words or example from there. Rows you need:
+   the base address; how a request is authenticated; the endpoint that lists servers and how its pages work; every
+   field you read from a server; every status word a server can have and what it means; the endpoint that reads one
+   server; the endpoints for start, stop and reboot and what "stop" does (asks the system to shut down, or cuts the
+   power); the limit on requests and what the API sends when it is reached; what an error answer looks like; whether a
+   server's id can ever change and whether it is unique across accounts and regions.
+   If you can't fill a row, you have a question for the person, or a row that says "not in the documentation" where
+   the address belongs and, last, where you looked and what the connector does instead.
+   Look for these too: whether a change takes JSON or a form (`api.post(path, form={...})`; query values go into
+   `params={...}`), and whether a refusal
+   can come with status 200 (raise `ProviderError` for it). If reading or changing one server also needs its region
+   or zone, make the id `zone.id` and check both parts before they go into a path.
+2. **Copy real examples.** Put the documentation's own example answers into `tests/fixtures/`, unchanged except for
+   real names and addresses, and note their source in `docs/evidence.md`. Build the stand-in's answers from these
+   files, not from memory. If an example is not valid JSON (ids written as XXXXXXXXXXXX) or a list has none,
+   assemble one from documented examples: cut it down, say below the table in `docs/evidence.md` which values are
+   examples of your own, and write there which parts come from which pages.
+3. **Change the stand-in** (`tests/fake_api.py`) to answer like the real API: the same paths, the same shape of a
+   list page and of one server, the same status words. Change what is marked "Yours". The faults and the record of
+   requests come from the helper package. If the provider's error answer, its limit answer or its page numbers look
+   different, say so by writing `error`, `rate_limited` or `page_of` in your class.
+4. **Change the connector** (`src/{{package}}/__init__.py`) to read those answers. Keep it short.
+   - `id` is the provider's permanent id of the server, as text. Never the name, never an address.
+   - Map every status word in the evidence file to one of: `running`, `stopped`, `pending`, `shutting-down`,
+     `terminated`, `unknown`. A server that is starting is `pending`; one that is going down is `shutting-down`.
+     For a word like "maintenance" or "locked", what the user can do with the server decides; `unknown` when the
+     documentation does not say whether it runs. Do not map a word you have not seen in the documentation.
+   - If the API lists servers per region, project or zone, list each inside `with connector.scope(name):`. If it
+     does not, remove the regions.
+   - Follow every page. Use the paging style the documentation describes: `by_page`, `by_offset`, `by_cursor` or
+     `by_link`.
+   - Sign in with `bearer`, `header`, `basic` or `signed`. They take the keys of settings, never the values.
+   - A documented request limit goes into `connector.api`: `requests_per_second`, `retry_after`,
+     `retry_after_is`. `retry_after` can also be a function that reads the waiting time from the answer. If the
+     documentation gives no waiting time, set `limit_says_wait = False` in the stand-in and say so in the README.
+     Never make the stand-in send a header the provider does not document. No documented limit at all: the same, and
+     leave those options out. A call takes `timeout=` and `headers=`; lists and state reads end after 15 s, power after 25.
+   - `help(Connector.api)` lists every option. Refusals with status 200: `check`, and `good_status_refusal`.
+5. **Change `connector.toml`**: the settings a user fills in, the hosts the connector contacts, and only the
+   capabilities you built. Write the `help` of each setting for a person who has never seen the provider's console:
+   where the value is created and which rights it needs.
+6. **Change the README**: what the connector does, what it needs, and what start, stop and reboot do at this provider.
+   Write about stop only what the page says.
+
+## What you must not do
+
+- Do not put a credential, or any real address, account number or server name, into code, tests, fixtures or the
+  evidence file. Example data: made-up names, netmasks, `10.0.0.1` to `10.0.0.9`, IPv6 `2001:db8::1` to `2001:db8::9`.
+- Do not put the text of a provider's answer or of an exception into a message. Messages are short fixed sentences.
+- Do not send a request that changes something more than once. Do not retry a power request.
+- Do not `print`. Use `connector.log`. A secret made while running (a session token) goes through `connector.hide`.
+- Do not read files outside the connector's own folder, start other programs, or use anything that is not in
+  `pyproject.toml`. Do not add a dependency without asking the person: each one has to be reviewed.
+- Do not weaken a test, skip a check or change the stand-in so that a failing check passes. If a check is wrong for
+  this provider, say so to the person and explain why.
+- Do not use a tool that calls the provider's real API while you work. The only real calls are in the last step, made
+  by the person.
+
+## Prove each claim
+
+When you tell the person something about the API, give the row of `docs/evidence.md` it rests on. When a test or a
+check fails, read its message: it says what happened and what to do. `servonaut connector test --explain list.pages`
+says more about a check, here `list.pages`.
+
+Before you say you are done, read `docs/evidence.md` once more against the code: every endpoint, field, status word
+and header in `src/` and in `tests/fake_api.py` has a row, also the pattern an id must match and each word that only
+the stand-in uses. Every row has a source. Remove rows you no longer use.
+
+## Done means all of this
+
+- [ ] `pytest` passes.
+- [ ] `servonaut connector test .` shows `0 failed`. Every warning is either fixed or explained in the README.
+- [ ] `docs/evidence.md` has a source for everything the code uses, or the row says "not in the documentation"; no
+      row has "made up", "assumed" or "probably" as its source.
+- [ ] Nothing of the made-up provider is left: its address ends in `.test`, its status words and regions are made up.
+- [ ] The check `package.placeholders` passes: the hosts, `source` and the evidence are the real ones. If there is
+      no address for the source code yet, only `source` is left and the README says so.
+- [ ] The README says what "stop" does and which rights the credential needs.
+- [ ] If the person has an account: they ran `servonaut connector test . --live` and it passed. A setting that is
+      not a secret is given as `--set KEY=VALUE`; a secret is asked for. If there is no account, the README says
+      "not yet tested with a real account".
+- [ ] You told the person, in a short list: what works, what the documentation did not say and how you handled it,
+      and what only a real account can confirm.
+
+If you can't reach this list, stop and say which point is open and why. An honest "this part is not proven" is a
+good result. A connector that looks finished and is not is the worst one.

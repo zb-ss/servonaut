@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+- The stand-in of `servonaut_connector.testing` starts at once on every computer.
+  It looked up the name of its own address at the start, which took up to half a
+  minute on some Macs; `servonaut connector test` then gave up on it.
+
 ## 1.0.0 (2026-12-31)
 
 First version. The pre-release `1.0.0a1` on PyPI holds an earlier state of it.

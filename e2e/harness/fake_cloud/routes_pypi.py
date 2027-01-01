@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import html
 import re
+import time
 from pathlib import Path
 
 from aiohttp import web
@@ -74,9 +75,10 @@ def add_routes(app: web.Application, store: ScenarioStore) -> None:
         name = request.match_info["filename"]
         for path in offered():
             if path.name == name:
-                delay = store.snapshot().pypi_download_delay
-                if delay:
-                    await asyncio.sleep(delay)
+                # Setting the delay back to 0 also lets go of a download that waits.
+                started = time.monotonic()
+                while time.monotonic() - started < store.snapshot().pypi_download_delay:
+                    await asyncio.sleep(0.05)
                 return web.FileResponse(path)
         raise web.HTTPNotFound()
 

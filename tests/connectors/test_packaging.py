@@ -6,6 +6,8 @@ import ast
 import json
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -37,3 +39,25 @@ def test_connectors_import_nothing_the_command_line_build_leaves_out():
     }
 
     assert "servonaut.desktop" in left_out and not wrong
+
+
+def test_the_template_of_a_new_connector_is_in_every_build():
+    package = _ROOT / "src" / "servonaut"
+    template = package / "connectors" / "kit" / "template"
+    files = sorted(path for path in template.iterdir())
+    assert files
+    for build in ("desktop_shell", "standalone_cli"):
+        hook = (_ROOT / f"packaging/{build}/hooks/hook-servonaut.py").read_text(encoding="utf-8")
+        assert '"connectors/kit/template/*.tmpl"' in hook
+    assert set(files) == set(package.glob("connectors/kit/template/*.tmpl"))
+
+
+def test_the_wheel_holds_the_template():
+    wheel = pytest.importorskip("hatchling.builders.wheel")
+    built = {
+        item.distribution_path.replace("\\", "/")
+        for item in wheel.WheelBuilder(str(_ROOT)).recurse_included_files()
+    }
+    template = _ROOT / "src/servonaut/connectors/kit/template"
+    wanted = {f"servonaut/connectors/kit/template/{path.name}" for path in template.iterdir()}
+    assert wanted <= built

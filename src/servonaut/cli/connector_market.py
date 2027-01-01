@@ -7,12 +7,14 @@ Nothing is installed without a yes at a terminal: there is no option for it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
+import signal
 import sys
 import threading
 import time
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, List, Optional
+from typing import TYPE_CHECKING, Callable, Iterator, List, Optional
 
 import servonaut
 from servonaut.cli import connector_text as text
@@ -124,31 +126,57 @@ class _Progress:
         self._since = None
 
 
-def _cancellable(work: Callable[[threading.Event], object]) -> object:
-    """Run *work* aside, so that Ctrl+C asks it to stop instead of cutting it off."""
-    cancel, finished, outcome = threading.Event(), threading.Event(), {}
+@contextlib.contextmanager
+def _ctrl_c_held() -> Iterator[threading.Event]:
+    """Ctrl+C sets the event at once; the KeyboardInterrupt itself waits for the end of the block.
+
+    So nothing in the block is broken off halfway, and no press is ever lost: not in the
+    moment before the work starts, and not in the one after it is done. Tell a failure
+    inside the block, where no press can come before the message. An error that leaves the
+    block is passed on as it is: it ends the command too.
+    """
+    cancel = threading.Event()
+    before = signal.getsignal(signal.SIGINT)
+    main = threading.current_thread() is threading.main_thread()
+    if not main or before in (None, signal.SIG_IGN):  # not ours, or switched off on purpose
+        yield cancel
+        return
+    pressed = False
+
+    def handler(_number: int, _frame: object) -> None:
+        nonlocal pressed
+        if not pressed:  # a second press may land in here
+            pressed = True
+            cancel.set()
+            with contextlib.suppress(RuntimeError):  # this thread is in the middle of printing
+                print(f"\n{text.STOPPING}", flush=True)
+
+    signal.signal(signal.SIGINT, handler)
+    try:
+        yield cancel
+    finally:
+        signal.signal(signal.SIGINT, before)
+    if pressed:
+        raise KeyboardInterrupt
+
+
+def _aside(work: Callable[[], None]) -> None:
+    """Run *work* in a thread of its own: a press is then seen while it waits for the network."""
+    finished, errors = threading.Event(), []
 
     def run() -> None:
         try:
-            outcome["value"] = work(cancel)
+            work()
         except BaseException as exc:  # handed to the thread that waits
-            outcome["error"] = exc
+            errors.append(exc)
         finally:
             finished.set()
 
     threading.Thread(target=run, name="connector-install").start()
-    # Not ``join``: an interrupted one can report a thread that runs as ended.
     while not finished.is_set():
-        try:
-            time.sleep(_POLL_SECONDS)
-        except KeyboardInterrupt:
-            if not cancel.is_set():
-                print(f"\n{text.STOPPING}", flush=True)
-                cancel.set()
-    error = outcome.get("error")
-    if error is None:
-        return outcome.get("value")
-    raise error
+        time.sleep(_POLL_SECONDS)  # on Windows Ctrl+C breaks into a sleep, but not into ``wait``
+    if errors:
+        raise errors[0]
 
 
 def _ask(offer: Offer) -> bool:
@@ -184,34 +212,57 @@ def _show(offer: Offer, market: ConnectorMarket, manager: "ConfigManager") -> No
     _say(["", *lines, ""])
 
 
-def _run_install(offer: Offer, market: ConnectorMarket) -> Record:
+def _run_install(
+    offer: Offer, market: ConnectorMarket, cancel: threading.Event, done: List[Record],
+) -> None:
     name = f"{text.clean(offer.plan.connector.title)} {text.clean(offer.plan.version.version)}"
     progress = _Progress(name)
     try:
-        record = _cancellable(lambda cancel: market.install(
+        _aside(lambda: done.append(market.install(
             offer, lambda _question, _offer: True, progress=progress, cancel=cancel,
-        ))
-    except BaseException:
-        progress.end("failed")
+        )))
+    except BaseException as exc:
+        stopped = isinstance(exc, MarketError) and exc.code == "cancelled"
+        progress.end("stopped" if stopped else "failed")
         raise
     progress.end()
-    return record
 
 
-def _install_one(offer: Offer, market: ConnectorMarket, manager: "ConfigManager") -> int:
-    _show(offer, market, manager)
-    if not _ask(offer):
-        return _FAILED
-    before = offer.plan.installed
-    record = _run_install(offer, market)
-    title = text.clean(record.title)
+def _say_installed(offer: Offer, record: Record) -> None:
+    title, before = text.clean(record.title), offer.plan.installed
     if before is not None and before.id == record.id and before.version != record.version:
         print(f"\nUpdated {title} to {record.version}.")
     else:
         print(f"\nInstalled {title} {record.version}.")
     if not offer.accounts:
         print(text.NEEDS_ACCOUNT.format(family=text.clean(record.family)))
+
+
+def _install_one(
+    offer: Offer, market: ConnectorMarket, manager: "ConfigManager", done: List[Record],
+) -> int:
+    """Ask, install and tell.
+
+    Args:
+        done: Gets the new record as soon as the connector is installed.
+    """
+    _show(offer, market, manager)
+    if not _ask(offer):
+        return _FAILED
+    with _ctrl_c_held() as cancel:
+        try:
+            _run_install(offer, market, cancel, done)
+        except MarketError as exc:
+            if exc.code != "cancelled":  # only a press does that, and it ends the command
+                _say_failed(exc, offer)
+            return _FAILED
+        _say_installed(offer, done[-1])
     return _OK
+
+
+def _say_failed(exc: MarketError, offer: Offer) -> None:
+    logger.warning("connector install: %s %r", exc.code, exc.detail)
+    print(_problem(exc, offer.plan.connector.id), file=sys.stderr)
 
 
 def _needs_terminal() -> None:
@@ -223,9 +274,11 @@ class _NoTerminal(Exception):
     pass
 
 
-def _install(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
+def _install(
+    args: argparse.Namespace, market: ConnectorMarket, manager, done: List[Record],
+) -> int:
     offer = market.offer(args.connector, reinstall=args.reinstall)
-    return _install_one(offer, market, manager)
+    return _install_one(offer, market, manager, done)
 
 
 def _from_list() -> List[Record]:
@@ -306,7 +359,9 @@ def _say_warned(args: argparse.Namespace) -> None:
             print(verdict.problem(record)[1])
 
 
-def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
+def _update(
+    args: argparse.Namespace, market: ConnectorMarket, manager, done: List[Record],
+) -> int:
     if not args.connector and not _from_list():
         print(text.NO_INSTALLS)
         return _OK
@@ -328,19 +383,16 @@ def _update(args: argparse.Namespace, market: ConnectorMarket, manager) -> int:
                 f"-> {text.clean(plan.version.version)}"
             )
         return _FAILED if failed else _OK
-    codes = [_update_one(offer, market, manager) for offer in offers]
+    codes = [_update_one(offer, market, manager, done) for offer in offers]
     return max([*codes, _FAILED if failed else _OK])
 
 
-def _update_one(offer: Offer, market: ConnectorMarket, manager) -> int:
+def _update_one(offer: Offer, market: ConnectorMarket, manager, done: List[Record]) -> int:
     """One of several: what fails names its connector and the others go on."""
     try:
-        return _install_one(offer, market, manager)
+        return _install_one(offer, market, manager, done)
     except MarketError as exc:
-        if exc.code == "cancelled":
-            raise
-        logger.warning("connector update: %s %r", exc.code, exc.detail)
-        print(_problem(exc, offer.plan.connector.id), file=sys.stderr)
+        _say_failed(exc, offer)
         return _FAILED
 
 
@@ -360,9 +412,13 @@ def _problem(exc: MarketError, wanted: str) -> str:
 
 def handle(args: argparse.Namespace, manager: "ConfigManager") -> int:
     """Run one marketplace command; 0 done, 1 not done."""
+    if not gate.reader_settings().recovery_keys:  # before anything is asked
+        print(text.NOT_OPEN, file=sys.stderr)
+        return _FAILED
     command = args.connector_command
     market = ConnectorMarket(manager)
     wanted = getattr(args, "connector", None) or getattr(args, "words", "") or ""
+    done: List[Record] = []
     try:
         if command == "install" or (command == "update" and not args.check):
             _needs_terminal()  # before anything is asked of a server
@@ -375,12 +431,12 @@ def handle(args: argparse.Namespace, manager: "ConfigManager") -> int:
         if command == "verify":
             return _verify(args, market)
         run = _install if command == "install" else _update
-        return run(args, market, manager)
+        return run(args, market, manager, done)
     except _NoTerminal:
         print(text.NO_TERMINAL, file=sys.stderr)
     except MarketError as exc:
         logger.warning("connector %s: %s %r", command, exc.code, exc.detail)
         print(_problem(exc, wanted), file=sys.stderr)
     except (EOFError, KeyboardInterrupt):
-        print(f"\n{text.STOPPED}", file=sys.stderr)
+        print(f"\n{text.STOPPED_AFTER if done else text.STOPPED}", file=sys.stderr)
     return _FAILED

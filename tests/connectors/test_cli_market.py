@@ -7,6 +7,7 @@ import argparse
 import re
 import signal
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -339,12 +340,17 @@ def test_a_missing_subcommand_is_a_usage_error(cli):
     assert cli()[0] == 2
 
 
-def test_a_marketplace_that_is_not_open(cli, monkeypatch):
+@pytest.mark.parametrize("argv", [
+    ("search",), ("info", _ID), ("install", _ID), ("update",), ("verify", _FAMILY),
+])
+def test_a_marketplace_that_is_not_open(cli, monkeypatch, argv):
     monkeypatch.setattr(gate, "reader_settings", lambda: replace(_SETTINGS, recovery_keys={}))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
 
-    code, _, err = cli("search")
+    code, out, err = cli(*argv)
 
-    assert code == 1 and text.NOT_OPEN in err
+    assert (code, out, err) == (1, "", f"{text.NOT_OPEN}\n")
+    assert cli.asked == [] and cli.world.fetched == []
 
 
 # -- Ctrl+C -----------------------------------------------------------------------
@@ -367,24 +373,162 @@ def test_ctrl_c_at_the_question(cli):
 
 
 @pytest.mark.parametrize("when", ["during_fetch", "during_start"])
-def test_ctrl_c_during_the_install(cli, interrupts, when):
+def test_ctrl_c_during_the_install(cli, interrupts, monkeypatch, when):
     _publish("1.0.0")
     first = cli("install", _ID, answers=["y"])
     assert first[0] == 0, first
     _publish("1.0.0", "1.0.1")
+    told = threading.Event()
+
+    def said(*words, **options) -> None:
+        print(*words, **options)
+        if words and text.STOPPING in words[0]:
+            told.set()
 
     def press() -> None:
         interrupts()
-        time_slept = time.monotonic()
-        while time.monotonic() - time_slept < 1:  # until the other thread has seen it
-            time.sleep(0.05)
+        assert told.wait(20)
 
+    monkeypatch.setattr(connector_market, "print", said, raising=False)
     setattr(cli.world, when, press)
 
     code, out, err = cli("update", _FAMILY, answers=["y"])
 
     assert code == 1 and text.STOPPING in out and text.STOPPED in err
+    assert out.rstrip().endswith("stopped") and "failed" not in out
     assert _record().version == "1.0.0"
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_ctrl_c_while_the_work_is_being_started(interrupts, monkeypatch, capsys, moment):
+    """Not one moment may be left in which the work goes on although the command says it stopped."""
+    ended = []
+
+    class Pressed(threading.Thread):
+        def start(self) -> None:
+            if moment == "before":
+                signal.raise_signal(signal.SIGINT)
+            super().start()
+            if moment == "after":
+                signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(connector_market.threading, "Thread", Pressed)
+
+    with pytest.raises(KeyboardInterrupt), connector_market._ctrl_c_held() as cancel:
+        connector_market._aside(
+            lambda: ended.append("stopped" if cancel.wait(10) else "ran to the end"),
+        )
+
+    assert ended == ["stopped"] and capsys.readouterr().out.count(text.STOPPING) == 1
+
+
+def test_ctrl_c_reaches_the_work_at_once(interrupts, capsys):
+    """The work may be one step from its end: a stop that is passed on later can come too late."""
+    handler, known = signal.getsignal(signal.SIGINT), []
+
+    with pytest.raises(KeyboardInterrupt), connector_market._ctrl_c_held() as cancel:
+        signal.raise_signal(signal.SIGINT)
+        known.append(cancel.is_set())
+        signal.raise_signal(signal.SIGINT)
+
+    assert known == [True] and capsys.readouterr().out.count(text.STOPPING) == 1
+    assert signal.getsignal(signal.SIGINT) is handler
+
+
+def test_ctrl_c_stays_switched_off_where_it_was(interrupts):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    with connector_market._ctrl_c_held() as cancel:
+        signal.raise_signal(signal.SIGINT)
+
+    assert not cancel.is_set() and signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+
+
+@pytest.fixture
+def two_updates(cli, monkeypatch) -> _Cli:
+    """One installed connector and two offers for it, as if two had a newer version."""
+    _publish("1.0.0")
+    assert cli("install", _ID, answers=["y"])[0] == 0
+    _publish("1.0.0", "1.0.1")
+    offers = connector_market._offers
+    monkeypatch.setattr(connector_market, "_offers", lambda *given: offers(*given) * 2)
+    cli.asked.clear()
+    return cli
+
+
+@pytest.mark.parametrize("moment", ["just installed", "told"])
+def test_ctrl_c_after_an_update_keeps_it_and_starts_no_other(
+    two_updates, interrupts, monkeypatch, moment,
+):
+    place, name = {
+        "just installed": (two_updates.world.market, "install"),
+        "told": (connector_market, "_say_installed"),
+    }[moment]
+    real = getattr(place, name)
+
+    def pressed_after(*given, **named):
+        result = real(*given, **named)
+        signal.raise_signal(signal.SIGINT)
+        return result
+
+    monkeypatch.setattr(place, name, pressed_after)
+
+    code, out, err = two_updates("update", answers=["y", "y"])
+
+    assert code == 1 and "Updated Made Cloud to 1.0.1." in out and len(two_updates.asked) == 1
+    assert err.strip() == text.STOPPED_AFTER and _record().version == "1.0.1"
+
+
+def test_ctrl_c_at_the_next_question_says_what_was_installed_stays(two_updates):
+    code, _, err = two_updates("update", answers=["y", KeyboardInterrupt()])
+
+    assert code == 1 and err.strip() == text.STOPPED_AFTER and len(two_updates.asked) == 2
+
+
+@pytest.mark.parametrize("argv", [("update",), ("install", "--reinstall", _ID)])
+@pytest.mark.parametrize("moment", ["before the failure", "before it is told", "after it is told"])
+def test_ctrl_c_never_hides_why_an_install_failed(
+    two_updates, interrupts, monkeypatch, moment, argv,
+):
+    told = connector_market._say_failed
+
+    def press(at: str) -> None:
+        if at == moment:
+            signal.raise_signal(signal.SIGINT)
+
+    def fails(*_given, **_named):
+        press("before the failure")
+        raise service.MarketError("disk_full")
+
+    def say_failed(*given) -> None:
+        press("before it is told")
+        told(*given)
+        press("after it is told")
+
+    monkeypatch.setattr(two_updates.world.market, "install", fails)
+    monkeypatch.setattr(connector_market, "_say_failed", say_failed)
+
+    code, _, err = two_updates(*argv, answers=["y", "y"])
+
+    assert code == 1 and err.count("the disk is full") == 1
+    assert err.rstrip().endswith(text.STOPPED) and len(two_updates.asked) == 1
+
+
+def test_ctrl_c_in_the_middle_of_a_line_is_still_a_stop(interrupts, monkeypatch):
+    def printing(*_words, **_options) -> None:
+        raise RuntimeError("reentrant call inside <_io.BufferedWriter name='<stdout>'>")
+
+    monkeypatch.setattr(connector_market, "print", printing, raising=False)
+
+    with pytest.raises(KeyboardInterrupt), connector_market._ctrl_c_held() as cancel:
+        signal.raise_signal(signal.SIGINT)
+        assert cancel.is_set()
+
+
+def test_an_unexpected_error_is_not_taken_for_a_stop(interrupts):
+    with pytest.raises(ZeroDivisionError), connector_market._ctrl_c_held():
+        signal.raise_signal(signal.SIGINT)
+        raise ZeroDivisionError
 
 
 def test_ctrl_c_while_the_list_is_fetched(cli, monkeypatch):
@@ -654,17 +798,6 @@ def test_without_a_terminal_nothing_is_asked_of_a_server(cli, monkeypatch):
         code, _, err = cli(*words)
         assert code == 1 and "in a terminal" in err
     assert asked == []
-
-
-def test_only_a_cancelled_install_is_called_cancelled(monkeypatch):
-    def work(cancel):
-        cancel.set()
-        raise service.MarketError("disk_full")
-
-    with pytest.raises(service.MarketError) as caught:
-        connector_market._cancellable(work)
-
-    assert caught.value.code == "disk_full"
 
 
 @pytest.mark.parametrize("typed", ["$MADE_UP_UNSET", "file:/nowhere/at-all"])

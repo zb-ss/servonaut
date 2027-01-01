@@ -18,7 +18,6 @@ from e2e.harness.processes import mcp_session, require_armed
 from e2e.journeys.packaged import support
 from servonaut.updates.layout import console_for, python_for
 from servonaut.updates.processes import birth
-from servonaut.updates.state import lease_is_live
 
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.timeout(300)]
 
@@ -376,7 +375,12 @@ def test_interrupted_build_is_retried_in_a_fresh_generation(
 ):
     sandbox, pipx, directory, first = active_pipx
     installs.offer(current_wheel, newer_wheel, version=newer_version)
-    fake_cloud.configure(pypi_download_delay=3.0)
+    # Hold the download until the worker is gone, also when a busy machine takes long to get here:
+    # the files of an install command that outlives its worker are another case.
+    (directory / "preferences.json").write_text(json.dumps({
+        "check_interval_seconds": 0.01, "discovery_timeout": 90,
+    }))
+    fake_cloud.configure(pypi_download_delay=80.0)
     _boot(installs, sandbox, pipx)
 
     def downloading(directory, state):
@@ -386,15 +390,9 @@ def test_interrupted_build_is_retried_in_a_fresh_generation(
     state = _wait_for_state(sandbox, "wheel download in progress", downloading)
     builder = state["builder"]
     os.kill(builder["pid"], signal.SIGKILL)
-    # On a busy machine the kill can land after the download, while the build's
-    # install command still runs. Launches leave an abandoned build alone until
-    # that command exits too, so wait for it before the launch that retries.
-    writer = _state(sandbox)[1]["builder"].get("writer")
     fake_cloud.configure(pypi_download_delay=0.0)
     assert support.reported_version(pipx, sandbox) == build_version
     _wait_for_state(sandbox, "old worker exit", lambda _directory, _state: birth(builder["pid"]) is None)
-    _wait_for_state(sandbox, "old install command exit",
-                    lambda _directory, _state: not writer or not lease_is_live(str(writer["pid"]), writer))
     _present_offer(installs, sandbox, pipx, newer_version)
     _, ready = _wait_ready(sandbox, newer_version)
     assert ready != builder["generation"]

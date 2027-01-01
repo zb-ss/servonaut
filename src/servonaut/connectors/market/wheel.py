@@ -30,6 +30,7 @@ from servonaut.connectors.manifest import (
     parse_manifest,
 )
 from servonaut.connectors.market.model import Connector, Version
+from servonaut.connectors.rules import WINDOWS_DEVICE_NAMES as _WINDOWS_DEVICES
 
 _LOCAL_HEADER = struct.Struct("<4s5H3L2H")
 _END_RECORD = struct.Struct("<4s4H2LH")
@@ -38,11 +39,6 @@ _CENTRAL_HEADER = struct.Struct("<4s6H3L5H2L")
 _ZIP64_EXTRA = 0x0001
 _ZIP64_LOCATOR_BYTES, _ZIP64_LOCATOR = 20, b"PK\x06\x07"
 _ALL_ONES_16 = 0xFFFF
-_WINDOWS_DEVICES = frozenset(
-    ("con", "prn", "aux", "nul", "conin$", "conout$", "clock$")
-    # Windows counts the superscript digits one to three as digits here.
-    + tuple(f"{port}{number}" for port in ("com", "lpt") for number in "0123456789¹²³")
-)
 _ENCRYPTED, _SIZES_FOLLOW, _UTF8_NAME = 0x1, 0x8, 0x800
 # A second name for a file, which some unzippers prefer to the first.
 _UNICODE_PATH_EXTRA = 0x7075
@@ -263,20 +259,65 @@ def _differences(manifest: Manifest, connector: Connector, version: Version) -> 
     return [name for name, (said, signed) in pairs.items() if said != signed]
 
 
-def _check_manifest(
-    content: bytes, connector: Connector, version: Version, python: Tuple[int, int],
-) -> Manifest:
+def _parsed(content: bytes) -> Manifest:
     try:
-        manifest = parse_manifest(content)
+        return parse_manifest(content)
     except ManifestError as exc:
         raise WheelError("manifest_wrong", exc.field or exc.code) from None
-    different = _differences(manifest, connector, version)
-    if different:
-        raise WheelError("manifest_differs", different[0])
+
+
+def _check_python(manifest: Manifest, python: Tuple[int, int]) -> None:
     minor = int(_PYTHON_RE.fullmatch(manifest.python_requires)[1])
     if (3, minor) > python:
         raise WheelError("python_too_new", manifest.python_requires)
+
+
+def _read_manifest(
+    data: bytes, module: str, version: str, max_files: int, max_unpacked_bytes: int,
+) -> bytes:
+    """The manifest of a wheel whose archive and names are sound."""
+    try:
+        entries = _open(data, max_files, max_unpacked_bytes)
+        _check_names(entries, (module, f"{module}-{version}.dist-info"))
+        return _manifest_bytes(data, entries, module)
+    except WheelError:
+        raise
+    except (
+        zipfile.BadZipFile, zlib.error, struct.error, NotImplementedError,
+        RuntimeError, ValueError, EOFError, OSError, IndexError, OverflowError,
+    ) as exc:
+        raise WheelError("broken_archive") from exc
+
+
+def _check_manifest(
+    content: bytes, connector: Connector, version: Version, python: Tuple[int, int],
+) -> Manifest:
+    manifest = _parsed(content)
+    different = _differences(manifest, connector, version)
+    if different:
+        raise WheelError("manifest_differs", different[0])
+    _check_python(manifest, python)
     return manifest
+
+
+def check_built_wheel(
+    data: bytes, *, module: str, version: str, python: Tuple[int, int],
+    max_files: int, max_unpacked_bytes: int,
+) -> CheckedWheel:
+    """:func:`check_wheel` for a wheel that no index entry describes yet.
+
+    Its manifest is compared with *module* and *version*, which name its
+    folders.
+
+    Raises:
+        WheelError: The wheel is not built the way a connector has to be.
+    """
+    content = _read_manifest(data, module, version, max_files, max_unpacked_bytes)
+    manifest = _parsed(content)
+    if (manifest.module, manifest.version) != (module, version):
+        raise WheelError("manifest_differs", "version")
+    _check_python(manifest, python)
+    return CheckedWheel(manifest, content)
 
 
 def check_wheel(
@@ -294,16 +335,7 @@ def check_wheel(
     """
     if version.release is None:
         raise ValueError("a version in short form can't be installed")
-    module = version.release.module
-    try:
-        entries = _open(data, max_files, max_unpacked_bytes)
-        _check_names(entries, (module, f"{module}-{version.version}.dist-info"))
-        content = _manifest_bytes(data, entries, module)
-    except WheelError:
-        raise
-    except (
-        zipfile.BadZipFile, zlib.error, struct.error, NotImplementedError,
-        RuntimeError, ValueError, EOFError, OSError, IndexError, OverflowError,
-    ) as exc:
-        raise WheelError("broken_archive") from exc
+    content = _read_manifest(
+        data, version.release.module, version.version, max_files, max_unpacked_bytes,
+    )
     return CheckedWheel(_check_manifest(content, connector, version, python), content)

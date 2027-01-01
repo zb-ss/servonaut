@@ -8,6 +8,8 @@ datas = collect_data_files(
     include_py_files=True,
     includes=[
         "connectors/supervisor.py",
+        # The files of a new project, read by ``connector new``.
+        "connectors/kit/template/*.tmpl",
         "connectors/install/runtime-pins.json",
         "*.css",
         "*.tcss",

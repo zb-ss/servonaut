@@ -1,0 +1,37 @@
+# Evidence
+
+Where the provider's documentation says each thing the code uses: one row each,
+with the address and heading of the page and the words or example from there.
+The rows below describe the made-up API this project starts with. Replace them.
+
+| Claim | Where the documentation says it | Words or example |
+|---|---|---|
+{{#fixed}}
+| The base address is `https://api.{{family}}.test/v1` | made up | |
+{{/fixed}}
+{{#own}}
+| Each customer has their own base address, ending in `/v1` | made up | |
+{{/own}}
+{{#bearer}}
+| A request carries `Authorization: Bearer` and the token | made up | |
+{{/bearer}}
+{{#header}}
+| A request carries the token in `X-Api-Key` | made up | |
+{{/header}}
+{{#basic}}
+| A request signs in with HTTP basic: user name and password | made up | |
+{{/basic}}
+{{#signed}}
+| A request carries `X-Access-Key`, `X-Timestamp` and `X-Signature`, an HMAC-SHA256 over method, path, time and the hash of the body | made up | |
+{{/signed}}
+| `GET /servers?region=&page=&per_page=` lists one region, up to 100 a page, as `servers` | made up | `tests/fixtures/servers.json` |
+| `GET /servers/{id}` reads one server, as `server` | made up | `tests/fixtures/server.json` |
+| A server has `id`, `name`, `status`, `size`, `region`, `ipv4`, `private_ipv4` | made up | `tests/fixtures/server.json` |
+| The status words are `up`, `down`, `booting`, `halting` | made up | |
+| The regions are `north` and `south` | made up | |
+{{#power}}
+| `POST /servers/{id}/actions` takes `type`: `boot`, `halt` or `restart` | made up | |
+{{/power}}
+| A limit answers 429 with `Retry-After` in seconds | made up | |
+| An error answer is `{"error": "..."}` | made up | |
+| An id is a number that never changes and is used once per account | made up | |

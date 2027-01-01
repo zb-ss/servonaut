@@ -2,6 +2,7 @@
 
 import base64
 import json
+import socket
 import threading
 import time
 
@@ -225,3 +226,14 @@ def test_a_sign_in_is_not_delayed_by_a_slow_action():
         started = time.monotonic()
         assert ask(fake, "/token", "POST", body=b"{}")[0] == 200
         assert time.monotonic() - started < 3
+
+
+def test_the_stand_in_asks_for_no_computer_name(monkeypatch):
+    """The answer can take half a minute, longer than `servonaut connector test` waits."""
+    def looked_up(*_given):
+        raise AssertionError("a name was looked up")
+
+    for name in ("getfqdn", "gethostbyaddr"):
+        monkeypatch.setattr(socket, name, looked_up)
+    with running(FakeExampleCloud()) as fake:
+        assert ask(fake, LIST)[0] == 200

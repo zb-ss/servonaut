@@ -163,8 +163,9 @@ async def test_pilot_reflow_preserves_independent_pane_combinations(
         assert editor.document is document
         assert_pose(False, "open")
         await pilot.press("f2")
+        await wait_until(lambda: panel._collapsed)
         await pilot.pause()
-        assert panel._collapsed and panel.is_attached
+        assert panel.is_attached
         assert editor.document is document
         assert_pose(False, "collapsed")
         await _click(pilot, "#workspace_navigation")

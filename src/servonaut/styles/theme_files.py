@@ -11,6 +11,7 @@ from typing import List, Mapping, Optional
 from rich.terminal_theme import TerminalTheme
 from textual.theme import Theme
 
+from servonaut import REPOSITORY_URL
 from servonaut.i18n import tr
 from servonaut.styles.themes import (
     SERVONAUT_ANSI_DARK,
@@ -33,7 +34,7 @@ from servonaut.styles.user_themes import (
 SOURCE_BUILT_IN = "built-in"
 SOURCE_USER = "user"
 GUIDE_PATH = "docs/themes.md"
-GUIDE_URL = "https://github.com/zb-ss/servonaut/blob/master/docs/themes.md"
+GUIDE_URL = f"{REPOSITORY_URL}/blob/master/docs/themes.md"
 
 _SERVONAUT_PALETTES = {
     SERVONAUT_DARK.name: SERVONAUT_ANSI_DARK,
