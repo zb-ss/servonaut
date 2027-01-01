@@ -1,6 +1,7 @@
 """The upgrade screen's name field, and what the Vault screen keeps between two actions."""
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -34,6 +35,7 @@ def test_the_headline_uses_one_kind_of_quotes(newer, shown) -> None:
     screen = SimpleNamespace(
         scrub_for_display=str, _newer_on=lambda: newer, _learn_records=lambda: None, app=SimpleNamespace(demo_mode=False),
         query_one=lambda *args: SimpleNamespace(update=lambda content: said.append(str(content))))
+    screen._without_private_detail = partial(vault_screen.VaultScreen._without_private_detail, screen)
 
     vault_screen.VaultScreen._status(screen, 'The key of "Ops" was replaced.')
 

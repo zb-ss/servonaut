@@ -46,6 +46,7 @@ class _Host(ServonautApp):
 
 def _hetzner(app, name):
     fake = SimpleNamespace(query_one=app.query_one, app=app, _selected_key=lambda: {"name": name, "id": 7})
+    fake._shown_name = lambda label: HetznerSSHKeysScreen._shown_name(fake, label)
     return lambda: HetznerSSHKeysScreen._update_selected_context(fake)
 
 

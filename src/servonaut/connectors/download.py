@@ -17,7 +17,6 @@ import hashlib
 import http.client
 import logging
 import os
-import selectors
 import socket
 import ssl
 import threading
@@ -30,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from servonaut import __version__
+from servonaut.utils.stepped_http import Watch, bind_context, watched_connection
 from servonaut.utils.tls import new_client_ssl_context
 from servonaut.utils.transfer import HttpsOnlyRedirectHandler
 
@@ -42,8 +42,6 @@ TOO_LARGE = "too_large"
 WRONG_FILE = "wrong_file"
 USER_AGENT = f"servonaut/{__version__}"
 _CHUNK_BYTES = 64 * 1024
-_CANCEL_STEP_SECONDS = 0.2  # how often a waiting request looks at the flag
-_SHORTEST_STEP_SECONDS = 0.001  # zero would mean "do not wait at all"
 
 
 class Cancelled(Exception):
@@ -74,146 +72,14 @@ class Fetched:
     data: Optional[bytes]
 
 
-class _Watch:
+class _Watch(Watch):
     """Says when one request has to end: its time is up, or the user cancelled."""
 
-    def __init__(self, seconds: float, cancel: Optional[threading.Event] = None) -> None:
-        self._deadline = time.monotonic() + seconds
-        self._cancel = cancel
-
-    @property
-    def step(self) -> float:
-        """How long a wait may last before it looks here again."""
-        left = self._deadline - time.monotonic()
-        return min(max(left, _SHORTEST_STEP_SECONDS), _CANCEL_STEP_SECONDS)
-
     def check(self) -> None:
-        if self._cancel is not None and self._cancel.is_set():
+        if self.cancelled:
             raise Cancelled("Cancelled.")
-        if time.monotonic() > self._deadline:
+        if time.monotonic() > self.deadline:
             raise DownloadError(UNREACHABLE, "timed out")
-
-
-class _InSteps:
-    """A socket that looks at its request's watch while it waits for the server.
-
-    ``http.client`` reads the status line and the headers itself, so nothing else
-    can look in between. Closing the connection from another thread instead does
-    not end a waiting read on every system: Windows goes on waiting.
-    """
-
-    watch: _Watch
-
-    def recv_into(self, *args: Any, **kwargs: Any) -> int:
-        return self._in_steps(functools.partial(super().recv_into, *args, **kwargs))  # type: ignore[misc]
-
-    def _in_steps(self, wait: Callable[[], Any]) -> Any:
-        """Call *wait* again after each step, until the socket's own time-out."""
-        timeout = self.gettimeout()  # type: ignore[attr-defined]
-        end = time.monotonic() + timeout
-        try:
-            while True:
-                self.watch.check()
-                self.settimeout(self.watch.step)  # type: ignore[attr-defined]
-                try:
-                    return wait()
-                except socket.timeout as exc:
-                    # With a number it is the connection that timed out, not the step.
-                    if exc.errno is not None or time.monotonic() >= end:
-                        raise
-        finally:
-            self.settimeout(timeout)  # type: ignore[attr-defined]
-
-
-class _Socket(_InSteps, socket.socket):
-    pass
-
-
-class _TLSSocket(_InSteps, ssl.SSLSocket):
-    def do_handshake(self, block: bool = False) -> None:
-        self._in_steps(super().do_handshake)
-
-
-def _addresses(host: str, port: int, watch: _Watch) -> list:
-    """``getaddrinfo`` on a thread, which is left behind when nobody waits."""
-    found: list = []
-    done = threading.Event()
-
-    def _look_up() -> None:
-        try:
-            found.append(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
-        except (OSError, UnicodeError) as exc:
-            found.append(exc)
-        done.set()
-
-    threading.Thread(target=_look_up, daemon=True).start()
-    while not done.wait(watch.step):
-        watch.check()
-    if isinstance(found[0], Exception):
-        raise OSError(str(found[0])) from found[0]
-    return found[0]
-
-
-def _wait_until_connected(connecting: socket.socket, timeout: float, watch: _Watch) -> None:
-    """Wait for a started connection, looking at the watch in between.
-
-    A selector and not ``select.select``, which refuses a descriptor above
-    1023. On Windows the selector is ``select`` and counts a refusal as ready.
-    """
-    end = time.monotonic() + timeout
-    with selectors.DefaultSelector() as selector:
-        selector.register(connecting, selectors.EVENT_WRITE)
-        while True:
-            watch.check()
-            if time.monotonic() >= end:
-                raise socket.timeout("timed out")
-            if selector.select(watch.step):
-                break
-    error = connecting.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-    if error:
-        raise OSError(error, os.strerror(error))
-
-
-def _connect_one(entry: tuple, timeout: float, watch: _Watch) -> socket.socket:
-    family, kind, protocol, _, address = entry
-    connecting = _Socket(family, kind, protocol)
-    connecting.watch = watch
-    try:
-        connecting.setblocking(False)
-        connecting.connect_ex(address)
-        _wait_until_connected(connecting, timeout, watch)
-        connecting.settimeout(timeout)
-    except BaseException:
-        connecting.close()
-        raise
-    return connecting
-
-
-def _connect(watch: _Watch, address: tuple, timeout: float, *_: object) -> socket.socket:
-    """Like ``socket.create_connection``, but it can be cancelled."""
-    refused: Optional[OSError] = None
-    for entry in _addresses(*address, watch):
-        try:
-            return _connect_one(entry, timeout, watch)
-        except OSError as exc:
-            refused = exc
-    raise refused or OSError("no address")
-
-
-class _Watched:
-    """A connection that ends when its watch says so."""
-
-    def __init__(self, *args: object, watch: _Watch, **kwargs: object) -> None:
-        super().__init__(*args, **kwargs)
-        self._create_connection = functools.partial(_connect, watch)
-
-
-class _HTTPConnection(_Watched, http.client.HTTPConnection):
-    pass
-
-
-class _HTTPSConnection(_Watched, http.client.HTTPSConnection):
-    pass
 
 
 class _HTTPHandler(urllib.request.HTTPHandler):
@@ -222,18 +88,18 @@ class _HTTPHandler(urllib.request.HTTPHandler):
         self._watch = watch
 
     def http_open(self, request):  # type: ignore[no-untyped-def]
-        return self.do_open(functools.partial(_HTTPConnection, watch=self._watch), request)
+        factory = functools.partial(watched_connection, http.client.HTTPConnection, self._watch)
+        return self.do_open(factory, request)
 
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
     def __init__(self, watch: _Watch) -> None:
-        self._tls = new_client_ssl_context()  # its own: the class below belongs to one request
-        self._tls.sslsocket_class = type("_TLSSocket", (_TLSSocket,), {"watch": watch})
+        self._tls = bind_context(new_client_ssl_context(), watch)  # its own, never the shared one
         super().__init__(context=self._tls)
         self._watch = watch
 
     def https_open(self, request):  # type: ignore[no-untyped-def]
-        factory = functools.partial(_HTTPSConnection, watch=self._watch)
+        factory = functools.partial(watched_connection, http.client.HTTPSConnection, self._watch)
         return self.do_open(factory, request, context=self._tls)
 
 

@@ -10,7 +10,7 @@ from typing import Any, Optional
 
 from .crypto import VaultCryptoError
 from .identity_store import IdentityStoreError
-from .team_vault_client import VaultRotationBlockedError
+from .team_vault_client import VaultNoAccessError, VaultRotationBlockedError
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,7 @@ def log_blocked_rotation(vault_id: str | None) -> None:
 # Vault ids already reported as waiting for an identity approval (T9: ids only).
 _LOGGED_BLOCKED_VAULTS: set[str] = set()
 _LOGGED_CLOSED_VAULTS: set[str] = set()
+_LOGGED_NO_ACCESS: set[str] = set()
 
 
 def _is_canonical_uuid(value: Any) -> bool:
@@ -58,6 +59,17 @@ def log_blocked_vault(vault_id: Any, *, unfinished: bool = False) -> None:
         logger.warning("Vault %s is not finished recovering.", label)
         return
     logger.warning("Vault %s cannot be opened on this computer until a vault identity is approved.", label)
+
+
+def log_no_access(vault_id: Any) -> None:
+    """Log once per vault that this computer can't open it; the text names no member or vault name."""
+    label = vault_id if _is_canonical_uuid(vault_id) else "a vault"
+    if label in _LOGGED_NO_ACCESS:
+        return
+    _LOGGED_NO_ACCESS.add(label)
+    logger.warning(
+        "Vault %s can't be opened on this computer: it holds no key for it. "
+        "`servonaut vault status` says how to get access.", label)
 
 
 def log_closed_vault(vault_id: str, reason: str) -> None:
@@ -96,6 +108,9 @@ def log_failed_vaults(results: Any) -> None:
         failure = run.get("vault_failed")
         if not isinstance(failure, dict):
             _LOGGED_FAILED_VAULTS.difference_update({seen for seen in _LOGGED_FAILED_VAULTS if seen[0] == label})
+            continue
+        if failure.get("kind") == VaultNoAccessError.__name__:
+            log_no_access(vault_id)
             continue
         key = (label, str(failure.get("kind")))
         if key not in _LOGGED_FAILED_VAULTS:

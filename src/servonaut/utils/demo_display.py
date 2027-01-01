@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, TypeVar
 
 from textual.content import Content
 
+from servonaut.i18n import tr
 from servonaut.utils.markup import scrub
 
 _T = TypeVar("_T", str, Content)
@@ -44,6 +45,25 @@ def display_text(app: Any, text: _T) -> _T:
     except Exception:  # noqa: BLE001 — a stand-in app must never break a screen
         return text
     return shown if isinstance(shown, str) else text
+
+
+def display_fingerprint(app: Any, value: str) -> str:
+    """One key fingerprint as demo mode may show it; itself outside demo mode."""
+    return _key_field(app, value, "redact_key_fingerprint")
+
+
+def display_key_id(app: Any, value: str) -> str:
+    """A provider's id of an SSH key as demo mode may show it."""
+    return _key_field(app, value, "redact_key_id")
+
+
+def _key_field(app: Any, value: str, method: str) -> str:
+    if not value or not getattr(app, "demo_mode", False):
+        return value
+    redact = getattr(getattr(app, "redaction_service", None), method, None)
+    shown = redact(value) if callable(redact) else None
+    # Without a redactor the value is not shown at all.
+    return shown if isinstance(shown, str) else tr("Hidden")
 
 
 def team_rows(app: Any) -> List[Dict[str, Any]]:

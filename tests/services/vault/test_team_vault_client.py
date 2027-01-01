@@ -31,7 +31,7 @@ class _State(FakeState):
     def ask_before_access(self, _vault_id): return None
     def confirm_access(self, _vault_id, _user_id, _fingerprint): pass
     def record_item_revision(self, _item_id, _revision): pass
-    def record_vault_head(self, vault_id, version, record_hash, checked_against=None):
+    def record_vault_head(self, vault_id, version, record_hash, checked_against=None, *, also=None):
         self.saved = True
         self.data["vault_heads"][vault_id] = {"version": version, "record_hash": record_hash}
 

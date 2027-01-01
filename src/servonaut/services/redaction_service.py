@@ -12,7 +12,7 @@ import ipaddress
 import logging
 import os
 import re
-from typing import Any, Optional
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Optional
 
 from servonaut.providers import descriptor_for, families, registered
 from servonaut.providers.descriptors import BUILTIN_ONLY
@@ -165,7 +165,8 @@ _S3_URI_RE = re.compile(r"s3://([a-z0-9][a-z0-9\-\.]{2,62}[a-z0-9])")
 # first by the URL regex (order matters in scrub_stream pipeline).
 # Idempotent: local parts already in _fake_names pass through unchanged.
 _EMAIL_RE = re.compile(
-    r"\b([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b"
+    # An apostrophe only between two letters (o'brien): elsewhere it is a quotation mark.
+    r"\b((?:[A-Za-z0-9._%+\-]|(?<=[A-Za-z0-9])['’](?=[A-Za-z0-9]))+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b"
 )
 
 
@@ -207,6 +208,14 @@ _UUID_RE = re.compile(
 _SHA256_RE = re.compile(r"SHA256:(?:[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/=])|[A-Za-z0-9+/]{8,42}(?=…))")
 # The characters of a fingerprint that a shortened form still shows.
 _SHA256_HEAD = 12
+# The colon form of an MD5 fingerprint: exactly 16 pairs, so neither a MAC
+# address (6 pairs), a SHA-1 fingerprint (20) nor an IPv6 address matches.
+_MD5_RE = re.compile(
+    r"(?<![0-9A-Za-z])(?<![0-9A-Fa-f]{2}:)((?:MD5:)?)([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){15})"
+    r"(?![0-9A-Za-z]|:[0-9A-Fa-f]{2}(?![0-9A-Za-z]))"
+)
+# An AWS key pair id.
+_KEY_PAIR_ID_RE = re.compile(r"key-[0-9a-f]{8,}")
 _ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 # Shapes of vault identifiers.  Not part of ``scrub_stream``: logs are full of
@@ -226,11 +235,104 @@ _ID_HEAD = 8
 # Names the app itself gives: hiding them would change ordinary sentences.
 _APP_NAMES = frozenset({
     "Personal", "Personal vault", "Team vault", "Vault", "Unnamed", "Unnamed vault",
-    "Servonaut", "this computer",
+    "Servonaut", "this computer", "Recovery key", "Identity recovery key",
 })
 _SHORTEST_NAME = 3
-# Text a learned name is never swapped inside: the email and URL rules handle it.
-_WHOLE_TOKENS = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|https?://[^\s'\"<>]+"
+# What the rule for learned names takes for one word.
+_WORD_RE = re.compile(r"[\w-]+")
+Span = tuple[int, int]
+# The rules after the one for learned names, with the group each of them always replaces.
+# Group 0 is for a rule that keeps nothing but fixed words ("/home/").
+_REPLACED = ((_EMAIL_RE, 0), (_HOME_PATH_RE, 0), (_USERS_PATH_RE, 0), (_LOG_GROUP_RE, 2), (_S3_URI_RE, 1))
+# These keep a part of what they match, or leave some of it alone: a region, a clock time, an example address.
+_REPLACED_MOSTLY = (_ECR_HOST_RE, _IPV4_RE, _IPV6_COMPRESSED_RE, _IPV6_RE, _SHA256_RE, _MD5_RE)
+
+
+class _Token(NamedTuple):
+    """A piece of text that a later rule has to find in one piece."""
+
+    span: Span
+    #: The parts that rule hides, whatever is in them.
+    hidden: tuple[Span, ...] = ()
+    #: The part that stays as it is: the path of a link.
+    path: Span | None = None
+
+
+def _within(inner: Span, outer: Span | None) -> bool:
+    return outer is not None and outer[0] <= inner[0] and inner[1] <= outer[1]
+
+
+def _cut(one: Span, other: Span) -> bool:
+    return one[0] < other[1] and other[0] < one[1] and not _within(one, other) and not _within(other, one)
+
+
+def _tokens(text: str) -> Iterator[_Token]:
+    for pattern, group in _REPLACED:
+        yield from (_Token(found.span(), (found.span(group),)) for found in pattern.finditer(text))
+    for pattern in _REPLACED_MOSTLY:
+        yield from (_Token(found.span()) for found in pattern.finditer(text))
+    for link in _URL_RE.finditer(text):
+        host, end = link.end("host"), link.end()
+        query = min((at for sign in "?#" if (at := text.find(sign, host, end)) >= 0), default=end)
+        yield _Token(link.span(), ((link.start(), host), (query, end)), (host, query))
+
+
+def _groups(names: Iterable[Span], tokens: Iterable[_Token]) -> Iterator[tuple[list[Span], list[_Token]]]:
+    """The names with the tokens they may touch: pieces that overlap are in one group."""
+    pieces: list[tuple[Span, _Token | None]] = [(name, None) for name in names]
+    pieces += [(token.span, token) for token in tokens]
+    found: list[Span] = []
+    near: list[_Token] = []
+    reach = 0
+    for span, token in sorted(pieces, key=lambda piece: piece[0]):
+        if span[0] >= reach:
+            if found:
+                yield found, near
+            found, near = [], []
+        if token is None:
+            found.append(span)
+        else:
+            near.append(token)
+        reach = max(reach, span[1])
+    if found:
+        yield found, near
+
+
+def _hidden_with(name: Span, tokens: list[_Token]) -> Span | None:
+    """What goes together with *name*, so that nothing is left half; None where a later rule hides the name."""
+    hiding = next((token.span for token in tokens if any(_within(name, part) for part in token.hidden)), None)
+    # Two such pieces that overlap: the rule for one leaves half of the other, so all of it goes.
+    if hiding and not any(_cut(token.span, hiding) for token in tokens):
+        return None
+    start, end = name
+    while cut := [
+        token.span for token in tokens
+        if token.span[0] < end and start < token.span[1]
+        and not _within(token.span, (start, end)) and not _within((start, end), token.path)
+    ]:
+        start, end = min(start, *(span[0] for span in cut)), max(end, *(span[1] for span in cut))
+    return start, end
+
+
+def _hidden_parts(names: Mapping[Span, str], text: str) -> Iterator[tuple[int, int, str]]:
+    """Which parts of *text* go, from left to right, and what stands there instead."""
+    for found, near in _groups(names, _tokens(text)):
+        spans = [(span, names[name]) for name in found if (span := _hidden_with(name, near)) is not None]
+        start = end = -1
+        fake = ""
+        for span, stand_in in sorted(spans):
+            if span[0] >= end:
+                if end >= 0:
+                    yield start, end, fake
+                (start, end), fake = span, stand_in
+            end = max(end, span[1])
+        if end >= 0:
+            yield start, end, fake
+
+
+def is_app_name(name: str) -> bool:
+    """Whether *name* is a word of the app, which says nothing about anybody."""
+    return name.strip() in _APP_NAMES
 
 
 def is_learnable_name(name: object) -> bool:
@@ -239,7 +341,7 @@ def is_learnable_name(name: object) -> bool:
         return False
     plain = name.strip()
     return (
-        len(plain) >= _SHORTEST_NAME and not plain.isdigit() and plain not in _APP_NAMES
+        len(plain) >= (_SHORTEST_NAME if plain.isascii() else 2) and not plain.isdigit() and plain not in _APP_NAMES
         and _EMAIL_RE.fullmatch(plain) is None
     )
 
@@ -273,24 +375,32 @@ class LearnedNames:
     def __init__(self) -> None:
         #: Real name to the kind of stand-in it gets, in the order learned.
         self.names: dict[str, str] = {}
+        #: Names too short or too plain to be swapped anywhere: only where they stand in quotation marks.
+        self.quoted: dict[str, str] = {}
         self.ids: set[str] = set()
         #: Another way a name is written to the name it shares a stand-in with.
         self.aliases: dict[str, str] = {}
         #: Changes whenever something new was learned.
         self.version = 0
+        self._words: set[str] = set()
 
     def learn(self, kind: str, names) -> None:
         """Remember *names*; *kind* ``"key"`` gets a key stand-in, others a name."""
         for name in names:
-            if is_learnable_name(name) and name.strip() not in self.names:
-                self.names[name.strip()] = kind
-                self.version += 1
+            if is_learnable_name(name):
+                if name.strip() not in self.names:
+                    self.names[name.strip()] = kind
+                    self._words.update(_WORD_RE.findall(name))
+                    self.version += 1
+            elif isinstance(name, str) and name.strip() and name.strip() not in _APP_NAMES:
+                self.quoted.setdefault(name.strip(), kind)
 
     def learn_forms(self, kind: str, forms) -> None:
         """Remember one name in the several ways it is written."""
         primary = None
         for form in forms:
             if not is_learnable_name(form):
+                self.learn(kind, [form])
                 continue
             plain = form.strip()
             if primary is None:
@@ -298,6 +408,10 @@ class LearnedNames:
             elif plain != primary and plain not in self.names:
                 self.aliases[plain] = primary
             self.learn(kind, [plain])
+
+    def has_word(self, stand_in: str) -> bool:
+        """Whether *stand_in*, or its last word where it is a path, is a word of a name."""
+        return bool(words := _WORD_RE.findall(stand_in)) and words[-1] in self._words
 
     def learn_ids(self, ids) -> None:
         for value in ids:
@@ -345,6 +459,7 @@ class RedactionService:
         self._ids_pattern: Optional[tuple[int, re.Pattern]] = None
         # Fingerprint and identifier stand-ins emitted (idempotence).
         self._fake_sha256: set[str] = set()
+        self._fake_md5: set[str] = set()
         self._fake_vault_ids: set[str] = set()
         self._ip_cache: dict[str, str] = {}
         self._ipv6_cache: dict[str, str] = {}
@@ -412,9 +527,12 @@ class RedactionService:
         self._learned.learn(kind, names)
 
     def _stand_in_for(self, real: str, kind: str) -> str:
-        """One stand-in per learned name, never one that is itself a learned name."""
+        """One stand-in per learned name, never one that is a word of a learned name.
+
+        With the text after it, "prod-key" would else read as a real "prod-key.pem".
+        """
         fake = self._learned_fakes.get(real)
-        if fake is not None and fake not in self._learned.names:
+        if fake is not None and not self._learned.has_word(fake):
             return fake
         primary = self._learned.aliases.get(real)
         if primary is not None and primary in self._learned.names:
@@ -434,7 +552,7 @@ class RedactionService:
         taken |= {self.redact_name(name) for name, of in self._learned.names.items()
                   if of == "server" and name != real}
         fake, number = base, 1
-        while fake in taken:
+        while fake in taken or self._learned.has_word(fake):
             number += 1
             fake = f"{base}-{number}"
         self._learned_fakes[real] = fake
@@ -453,25 +571,61 @@ class RedactionService:
                 longest_first = sorted(names, key=len, reverse=True)
                 # A stand-in is kept as it is, so a second pass changes nothing.
                 kept = "|".join(map(re.escape, sorted(set(fakes), key=len, reverse=True)))
-                pattern = re.compile(
-                    rf"(?P<keep>{_WHOLE_TOKENS}|(?<![\w-])(?:{kept})(?![\w-]))"
-                    rf"|(?<![\w-])(?:{'|'.join(map(re.escape, longest_first))})(?![\w-])"
+                real = f"(?:{'|'.join(map(re.escape, longest_first))})(?![\\w-])"
+                pattern = re.compile(  # looks ahead only: names that overlap are all found
+                    rf"(?<![\w-])(?:(?=(?P<keep>(?:{kept})(?![\w-])))(?=(?P<longer>{real})?)|(?=(?P<name>{real})))"
                 )
             self._learned_pattern = (key, pattern)
         return self._learned_pattern[1]
 
+    def whole_stand_in(self, kind: str, name: str) -> str:
+        """One stand-in for the whole of *name*, whatever it is made of.
+
+        Scrubbing a name as text would keep the words around an address in it.
+        The stand-in is the one the screens use where the name can be learned.
+        """
+        self.learn_names(kind, [name])
+        plain = name.strip()
+        if plain in self._learned.names:
+            return self._stand_in_for(plain, self._learned.names[plain])
+        fake = self.redact_key_name(plain) if kind == "key" else self.redact_name(plain)
+        self._fake_names.add(fake)
+        return fake
+
+    def is_stand_in(self, name: str) -> bool:
+        return name.strip() in self._fake_names
+
+    def stand_in_number(self, user_id: object) -> int:
+        """Another number for a user's, always the same one."""
+        return 100 + _hash_int(f"user {user_id}", 9900)
+
     def redact_learned_names(self, text: str) -> str:
         """Swap every learned name in *text*: whole words, case as written."""
+        if quoted := self._learned.quoted:
+            names = "|".join(map(re.escape, sorted(quoted, key=len, reverse=True)))
+            text = re.sub(  # in quotation marks, straight or as the screens write them
+                f"(?<=[\"“„])(?:{names})(?=[\"“”])",
+                lambda match: self.whole_stand_in(quoted[match[0]], match[0]), text)
         pattern = self._names_pattern()
         if pattern is None:
             return text
 
-        def swap(match: re.Match) -> str:
-            if match.group("keep") is not None:
-                return match.group(0)
-            return self._learned_fakes[match.group(0)]
-
-        return pattern.sub(swap, text)
+        names: dict[Span, str] = {}
+        kept = 0
+        for match in pattern.finditer(text):
+            if match["keep"] is not None:
+                kept = max(kept, match.end("keep"))
+            group = "name" if match["keep"] is None else "longer"
+            if match[group] is not None and match.end(group) > kept:  # else it is a part of a stand-in
+                names[match.span(group)] = self._learned_fakes[match[group]]
+        if not names:
+            return text
+        out: list[str] = []
+        done = 0
+        for start, end, fake in _hidden_parts(names, text):
+            out += [text[done:start], fake]
+            done = end
+        return "".join([*out, text[done:]])
 
     def redact_sha256(self, text: str) -> str:
         """``SHA256:…`` fingerprints as stand-ins of the same length.
@@ -490,6 +644,45 @@ class RedactionService:
             return f"SHA256:{fake}"
 
         return _SHA256_RE.sub(swap, text)
+
+    def redact_md5(self, text: str) -> str:
+        """MD5 fingerprints (``b7:2f:…``, also after ``MD5:``) as stand-ins of the same shape."""
+        def swap(match: re.Match) -> str:
+            prefix, pairs = match.group(1), match.group(2).lower()
+            if pairs in self._fake_md5:
+                return match.group(0)
+            digits = _fake_hex(pairs, 32)
+            fake = ":".join(digits[at:at + 2] for at in range(0, 32, 2))
+            self._fake_md5.add(fake)
+            return prefix + fake
+
+        return _MD5_RE.sub(swap, text)
+
+    def redact_key_fingerprint(self, value: str) -> str:
+        """A stand-in for a field that holds one key fingerprint, in any form.
+
+        ``SHA256:…`` and MD5 forms get the same stand-in as in free text.
+        Other forms (SHA-1 pairs, bare base64 or hex) keep their separators.
+        """
+        if not value:
+            return value
+        shown = self.redact_md5(self.redact_sha256(value))
+        if shown != value or _MD5_RE.fullmatch(value) or _SHA256_RE.fullmatch(value):
+            return shown
+        count = sum(char.isalnum() for char in value)
+        plain = "".join(char for char in value if char.isalnum())
+        if all(char in "0123456789abcdefABCDEF" for char in plain):
+            fake = _fake_hex(value, count)
+        else:
+            fake = _derived(value, _ALNUM, count)
+        replacements = iter(fake)
+        return "".join(next(replacements) if char.isalnum() else char for char in value)
+
+    def redact_key_id(self, value: str) -> str:
+        """A stand-in for a provider's id of an SSH key."""
+        if _KEY_PAIR_ID_RE.fullmatch(value):
+            return "key-" + _fake_hex(value, len(value) - len("key-"))
+        return self.redact_identifier(value)
 
     def redact_vault_id(self, value: str) -> str:
         """A stand-in of the same shape for one identifier or fingerprint.
@@ -1163,9 +1356,19 @@ class RedactionService:
                 return m.group(0)
             return f"2001:db8::/{prefix}"
 
-        text = _IPV6_CIDR_RE.sub(_replace_cidr, text)
-        text = _IPV6_COMPRESSED_RE.sub(_replace_compressed, text)
-        return _IPV6_RE.sub(_replace, text)
+        def _addresses(part: str) -> str:
+            part = _IPV6_CIDR_RE.sub(_replace_cidr, part)
+            part = _IPV6_COMPRESSED_RE.sub(_replace_compressed, part)
+            return _IPV6_RE.sub(_replace, part)
+
+        # An MD5 stand-in is colon-separated hex too: it is not read as an address.
+        out, done = [], 0
+        for match in _MD5_RE.finditer(text):
+            if match.group(2) in self._fake_md5:
+                out += (_addresses(text[done:match.start()]), match.group(0))
+                done = match.end()
+        out.append(_addresses(text[done:]))
+        return "".join(out)
 
     def redact_ecr_host(self, text: str) -> str:
         """Replace the AWS account-ID component in ECR hostnames.
@@ -1189,8 +1392,9 @@ class RedactionService:
         The domain is unconditionally replaced with ``example.com``.
 
         Idempotent: if the local part is already a member of ``_fake_names``
-        (i.e. already replaced in a prior scrub pass) the address is left
-        unchanged — this prevents double-substitution in re-render scenarios.
+        (i.e. already replaced in a prior scrub pass) it stays — this prevents
+        double-substitution in re-render scenarios. The domain goes even then:
+        a real address can begin like a stand-in.
 
         Applied AFTER ``redact_url`` in the ``scrub_stream`` pipeline so that
         URL-embedded credentials (``user:pass@host``) are consumed first.
@@ -1198,11 +1402,15 @@ class RedactionService:
         def _replace(m: re.Match) -> str:
             local = m.group(1)
             # Idempotence guard: local part already fake → leave it alone.
-            if local in self._fake_names:
-                return m.group(0)
-            fake_local = self.redact_name(local)
+            fake_local = local if local in self._fake_names else self.redact_name(local)
             return f"{fake_local}@example.com"
         return _EMAIL_RE.sub(_replace, text)
+
+    def whole_email(self, address: str) -> str:
+        """The stand-in for *address* alone, also for one the pattern would only find a part of."""
+        if _EMAIL_RE.fullmatch(address):
+            return self.redact_email(address)
+        return f"{self.redact_name(address)}@example.com"
 
     def redact_resource_name(self, text: str) -> str:
         """Redact S3 bucket names via explicit s3:// URIs only.
@@ -1233,6 +1441,7 @@ class RedactionService:
           1. memory.redaction.default_redactor — secrets first (API keys, JWTs …)
           1b. self.redact_learned_names   — names the screens have read
           1c. self.redact_sha256          — SHA256: fingerprints
+          1d. self.redact_md5             — MD5 fingerprints (16 hex pairs)
           2. self.redact_text             — IPv4 → RFC 5737 doc-range
           2b. self.redact_dashed_ip       — ip-A-B-C-D fragments, same mapping
           3. self.redact_arn              — ARN account-id → 000000000000
@@ -1284,6 +1493,7 @@ class RedactionService:
             text = default_redactor(text)
             text = self.redact_learned_names(text)
             text = self.redact_sha256(text)
+            text = self.redact_md5(text)
             text = self.redact_text(text)
             text = self.redact_dashed_ip(text)
             text = self.redact_ec2_ids(text)

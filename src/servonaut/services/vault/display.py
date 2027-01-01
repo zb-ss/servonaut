@@ -554,6 +554,9 @@ def grant_summary(results: Any) -> str:
 
         standing.append(WRONG_SENTENCE)
     standing += [str(run["unnamed_holders_note"]) for run in runs if run.get("unnamed_holders_note")]
+    for run in runs:
+        if gone := no_longer_listed_sentence(run.get("no_longer_listed")):
+            standing.append(f"{_in_vault(run)}{gone}" if len(runs) > 1 else gone)
     standing += [said for run in runs if (said := first_recipients_sentence(run.get("first_recipients")))]
     identity_sentences = _identity_sentences(runs)
     reported = [
@@ -729,6 +732,10 @@ def _held_sentences(rows: Any) -> list[str]:
     return sentences
 
 
+def _held_text(rows: Any) -> str:
+    return " ".join(_held_sentences(rows))
+
+
 def _unsupported(rows: Any, reason: str = UNKNOWN_STATUS_REASON) -> int:
     """How many rows were left out for *reason*."""
     return sum(1 for row in rows or ()
@@ -757,7 +764,8 @@ def _failure_sentences(runs: list[Mapping[str, Any]]) -> list[str]:
             continue
         silent = failure.get("retry_helps") is False or failure.get("says_when") is True
         again = "" if silent else " Run this again to retry it."
-        sentences.append(f"{said}{f': {reason}' if reason else ''}.{again}")
+        stop = "" if reason.endswith(SENTENCE_ENDS) else "."
+        sentences.append(f"{said}{f': {reason}' if reason else ''}{stop}{again}")
     return sentences
 
 
@@ -860,6 +868,79 @@ def first_recipients_sentence(people: Any) -> str:
     return f"For the first time from this computer: {names}{f' and {more} more' if more > 0 else ''}."
 
 
+#: Names inside sentences the services handed out finished: labels of recovery keys and people who are gone.
+#: No screen has to have read them anywhere else, so demo mode learns them here.  In memory only.
+_SAID_NAMES: dict[tuple[str, str], None] = {}
+#: Whole parts of such sentences by their text, with what wrote each and of which rows.
+#: Demo mode has them written again of stand-ins.  In memory only.
+_SAID_PARTS: dict[str, tuple[Callable[[Any], str], Any]] = {}
+
+
+def note_said(kind: str, name: object) -> None:
+    if isinstance(name, str) and name.strip():
+        _SAID_NAMES[kind, name] = None
+
+
+def said_names() -> list[tuple[str, str]]:
+    return list(_SAID_NAMES)
+
+
+def said_parts() -> list[tuple[str, Callable[[Any], str], Any]]:
+    """The noted parts, the longest first."""
+    return [(said, *_SAID_PARTS[said]) for said in sorted(_SAID_PARTS, key=len, reverse=True)]
+
+
+def _named(rows: Any) -> list[Mapping[str, Any]]:
+    return [row for row in rows if isinstance(row, Mapping)] if isinstance(rows, (list, tuple)) else []
+
+
+def note_people(answer: Mapping[str, Any]) -> None:
+    """Before a finished sentence about a key change is handed out: the names it holds."""
+    for write, key, name in (
+        (first_recipients_sentence, "first_recipients", "name"),
+        (no_longer_listed_sentence, "no_longer_listed", "display_name"),
+        (_update_sentence, "skipped", "name"), (_held_text, "skipped", "name"),
+    ):
+        rows = _named(answer.get(key))
+        if said := write(rows):
+            _SAID_PARTS[said] = (write, rows)
+        for row in rows:
+            note_said("person", row.get(name))
+    for row in _named(answer.get("reported_recovery_keys")):
+        note_said("key", row.get("label"))
+
+
+def _in_vault(run: Mapping[str, Any]) -> str:
+    return f"In {_quoted_vault(run)}: "
+
+
+def _gone_label(row: Mapping[str, Any]) -> str:
+    """Name and address, else name and user id: no list shows any more which account it was."""
+    if row.get("email"):
+        return terminal_safe(member_label(row))
+    return first_recipient_label({"name": row.get("display_name"), "user_id": row.get("user_id")})
+
+
+def no_longer_listed_sentence(rows: Any) -> str:
+    """Who held the key when last read here and is not listed any more; empty if nobody."""
+    listed = [row for row in _rows(rows) if isinstance(row, Mapping)]
+    if not listed:
+        return ""
+    names = ", ".join(_gone_label(row) for row in listed[:_FIRST_NAMED])
+    more = f" and {len(listed) - _FIRST_NAMED} more" if len(listed) > _FIRST_NAMED else ""
+    return (
+        f"Had access when this computer last read the vault, is no longer listed and gets no new key: {names}{more}.")
+
+
+def no_longer_listed_lines(results: Any) -> list[str]:
+    """For each vault of a grant run that has one, the line naming the vault and the people."""
+    return [
+        f"{_in_vault(run)}{line}"
+        for run in _rows(results)
+        if isinstance(run, Mapping) and (line := no_longer_listed_sentence(run.get("no_longer_listed")))
+    ]
+
+
 def rotation_summary(result: Any) -> str:
     """What a vault key rotation did, in one or two sentences for people.
 
@@ -897,6 +978,8 @@ def rotation_summary(result: Any) -> str:
     if outdated := _update_sentence(skipped):
         sentences.append(outdated)
     sentences += _held_sentences(skipped)
+    if gone := no_longer_listed_sentence(answer.get("no_longer_listed")):
+        sentences.append(gone)
     if reported := reported_recovery_keys_sentence(answer.get("reported_recovery_keys")):
         sentences.append(reported)
     return " ".join([*sentences, *key_change_notes(answer)])
@@ -1021,6 +1104,8 @@ def vault_key_rotated_first(outcome: Mapping[str, Any]) -> str:
     if outdated := _update_sentence(rows):
         said.append(outdated)
     said += _held_sentences(rows)
+    if gone := no_longer_listed_sentence(outcome.get("no_longer_listed")):
+        said.append(gone)
     if reported := reported_recovery_keys_sentence(outcome.get("reported_recovery_keys")):
         said.append(reported)
     return " ".join([*said, *key_change_notes(outcome)])

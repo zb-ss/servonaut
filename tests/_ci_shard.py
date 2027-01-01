@@ -16,7 +16,7 @@ import pytest
 SHARD_ENV = "SERVONAUT_TEST_SHARD"
 
 
-def parse_shard(value: str) -> tuple[int, int]:
+def parse_shard(value: str, name: str = SHARD_ENV) -> tuple[int, int]:
     """Return ``(index, count)`` for ``"i/N"``, or raise ``pytest.UsageError``."""
     index_text, separator, count_text = value.partition("/")
     try:
@@ -24,7 +24,7 @@ def parse_shard(value: str) -> tuple[int, int]:
     except ValueError:
         index = count = 0
     if not separator or count < 1 or not 1 <= index <= count:
-        raise pytest.UsageError(f"{SHARD_ENV} must look like 'i/N' with 1 <= i <= N, got {value!r}")
+        raise pytest.UsageError(f"{name} must look like 'i/N' with 1 <= i <= N, got {value!r}")
     return index, count
 
 

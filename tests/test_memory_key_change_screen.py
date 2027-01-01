@@ -212,3 +212,27 @@ async def test_service_text_in_a_fingerprint_is_shown_literally_and_never_breaks
         assert "Previous key: [/bold]" in text
         assert "[link=https://example.te" in text and "[@click=app.quit]x" in text
         assert app.screen.__class__ is MemberKeyChangeScreen
+
+
+async def test_demo_mode_offers_no_confirmation_of_the_stand_in_keys():
+    app = _Host([_change()], demo=True)
+    app.redaction_service.redact_key_fingerprint = lambda value: value[::-1]
+    async with app.run_test(size=(120, 50)) as pilot:
+        screen = await _opened(app)
+        box = screen.query_one("#keychange-check-0", Checkbox)
+        confirm = screen.query_one("#keychange-btn-confirm", Button)
+        note = screen.query_one("#keychange-demo-note", Static)
+        assert box.disabled and confirm.disabled and note.display
+        await pilot.press("ctrl+s")
+        assert app.result == "unset"
+
+        app.demo_mode = False
+        screen.refresh_after_demo_toggle()
+        assert not box.disabled and not note.display and confirm.disabled
+        box.value = True
+        await wait_until(lambda: not confirm.disabled)
+
+        # Ticked against the real keys, then hidden: no confirmation meanwhile.
+        app.demo_mode = True
+        screen.refresh_after_demo_toggle()
+        assert confirm.disabled

@@ -39,7 +39,7 @@ from servonaut.i18n import tr, trc, trn
 from servonaut.utils.markup import cell, literal
 from servonaut.utils.vault_demo import (
     learn, learn_create_choices, learn_devices, learn_ids, learn_people, learn_server_choices,
-    learn_team_choices, learn_vaults, stand_in, vault_text,
+    learn_team_choices, learn_vaults, said_with_stand_ins, stand_in, vault_text, with_stand_ins,
 )
 from servonaut.screens._account_refresh import refresh_account
 from servonaut.screens._button_keys import ButtonKeysMixin
@@ -91,7 +91,9 @@ from servonaut.services.vault.display import (
 from servonaut.services.vault.safety_numbers import (
     NUMBER_LINES, UNCHECKED_REASON, Numbers, State, of_hex, without_numbers,
 )
-from servonaut.services.vault.team_vault_client import VaultIdentityApprovalNeeded, VaultRecoveryUnfinished
+from servonaut.services.vault.team_vault_client import (
+    VaultIdentityApprovalNeeded, VaultNoAccessError, VaultRecoveryUnfinished,
+)
 from servonaut.services.vault.errors import (
     APP_KEY_NOT_SHOWN, RECOVERY_KEY_NOT_A_KEY, RECOVERY_KEY_NOT_THIS_IDENTITY, RECOVERY_KEY_TYPO, key_change_of,
     VaultKeyInUse, VaultRecoveryNotConfirmed, loggable_failure,
@@ -1499,6 +1501,7 @@ def _hide_device_name(app: Any, text: str, device_name: Optional[str]) -> str:
     """
     if device_name and getattr(app, "demo_mode", False):
         redactor = getattr(app, "redaction_service", None)
+        text = said_with_stand_ins(app, text)
         shown = redactor.scrub_stream(device_name) if redactor is not None else device_name
         text = text.replace(shown, tr("this computer"))
         return text.replace(device_name, tr("this computer"))
@@ -1650,6 +1653,8 @@ class VaultScreen(
         self._selected_vault_id: Optional[str] = None
         self._identity_state = "loading"
         self._status_raw = tr("Loading encrypted vault metadata…")
+        #: Text whose names can't all be found again, with what demo mode shows for it.
+        self._private_details: dict[str, Callable[[], str]] = {}
         self._table_mode = "vaults"
         self._roster: list[dict[str, Any]] = []
         self._rotation_hosts: list[dict[str, Any]] = []
@@ -1956,8 +1961,8 @@ class VaultScreen(
         number = getattr(self, "_waiting_number", "")
         if number and getattr(self.app, "demo_mode", False):
             # Six digits look like any figure: only the very number of this wait is taken out.
-            value = str(value).replace(number, tr("(hidden)"))
-        return scrub_for_demo(self.app, value)
+            value = str(self._without_private_detail(value)).replace(number, tr("(hidden)"))
+        return scrub_for_demo(self.app, self._without_private_detail(value))
 
     def _private_fact(self, label: str, value: object) -> Content:
         """A safety number: not shown in demo mode."""
@@ -2045,11 +2050,38 @@ class VaultScreen(
         learn(self.app, "server", *(
             host.get("server") for host in self._rotation_hosts))
 
+    def _private_detail(self, said: str, in_demo: Callable[[], str]) -> str:
+        """*said*, for which demo mode shows what *in_demo* gives, also when it is switched on later.
+
+        For an outcome the services wrote around names and labels somebody chose:
+        which words those are can't be told from the text.
+        """
+        if said:
+            self._private_details[said] = in_demo
+        return said
+
+    def _outcome(self, sentence: Callable[[Any], str], result: Any) -> str:
+        """What *sentence* makes of *result*; demo mode shows it with stand-ins for the names."""
+        return self._private_detail(
+            self.app_sentence(sentence(result)),
+            lambda: self.app_sentence(sentence(with_stand_ins(self.app, result))))
+
+    def _without_private_detail(self, value: Any) -> Any:
+        details = getattr(self, "_private_details", None)
+        if not details or not isinstance(value, str) or not getattr(self.app, "demo_mode", False):
+            return value
+        # The longest first: a shorter one may be the beginning of it.
+        for said in sorted(details, key=len, reverse=True):
+            if said in value:
+                value = value.replace(said, details[said]())
+        return value
+
     def _status(self, message: str) -> None:
         self._learn_records()
         self._status_raw = message
         own_hidden = getattr(self, "_own_name_hidden", None)
-        shown = self.scrub_for_display(own_hidden(message) if own_hidden else message)
+        safe = self._without_private_detail(message)
+        shown = self.scrub_for_display(own_hidden(safe) if own_hidden else safe)
         if self._newer_on():
             # One kind of quotes, also in the sentences the services wrote.
             shown = _STRAIGHT_QUOTES.sub("“\\1”", shown)
@@ -2217,7 +2249,19 @@ class VaultScreen(
         table = self.query_one("#vault_table", DataTable)
         table.clear(columns=True); table.add_columns(tr("Server"), tr("Status"), tr("Detail"))
         for host in self._rotation_hosts:
-            table.add_row(cell(self.scrub_text(host.get("server_id") or host.get("server") or "")), cell(self.scrub_text(host.get("status") or trc("host status", "unknown"))), cell(self.scrub_text(host.get("error") or "")))
+            server, error = self._rotation_host_shown(host)
+            table.add_row(cell(self.scrub_text(server)), cell(self.scrub_text(host.get("status") or trc("host status", "unknown"))), cell(self.scrub_text(error)))
+
+    def _rotation_host_shown(self, host: Mapping[str, Any]) -> tuple[object, object]:
+        """A server of an SSH key rotation and what went wrong there, as the view may show them.
+
+        In demo mode the error is hidden whole: a server says what it likes in it.
+        """
+        server = host.get("server_id") or host.get("server") or ""
+        error = host.get("error") or ""
+        if not getattr(self.app, "demo_mode", False):
+            return server, error
+        return stand_in(self.app, "server", server) if server else "", tr("(hidden)") if error else ""
 
     def _render_devices(self) -> None:
         self._records_heading("devices", len(self._devices))
@@ -2583,7 +2627,7 @@ class VaultScreen(
 
     def scrub_text(self, value: object) -> str:
         """Text from the service or teammates as inert, redacted display text."""
-        return self.scrub_for_display(terminal_safe(value))
+        return self.scrub_for_display(terminal_safe(self._without_private_detail(value)))
 
     def _fact(self, label: str, value: object, style: str = "") -> Content:
         text = self.scrub_text(value) if value not in (None, "") else "-"
@@ -2732,12 +2776,13 @@ class VaultScreen(
         ]
 
     def _rotation_facts(self, row: Mapping[str, Any]) -> list[Content]:
+        server, error = self._rotation_host_shown(row)
         return [
             self._title_fact(
-                row.get("server_id") or row.get("server"), row.get("status") or "unknown",
+                server, row.get("status") or "unknown",
                 None if row.get("status") else trc("host status", "unknown"),
             ),
-            self._fact(tr("Detail"), row.get("error")),
+            self._fact(tr("Detail"), error),
         ]
 
     def _set_identity_state(self, state: str) -> None:
@@ -4590,7 +4635,11 @@ class VaultScreen(
             async with self._busy(progress, holds_screen=True):
                 result = await _invoke(service, "rotate_ssh_key", vault_id=self._selected_vault_id, item_id=str(exposure["item_id"]), team=values["team"], servers=servers)
         except Exception as exc:
-            self.app.notify(tr("SSH-key rotation failed ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
+            said = self._private_detail(
+                tr("SSH-key rotation failed ({reason}).", reason=self.failure_reason(exc)),
+                lambda: tr("SSH-key rotation failed. Demo mode hides the details."))
+            self.app.notify(
+                self.scrub_for_display(self._without_private_detail(said)), severity="error", markup=False)
             return
         outcome = result if isinstance(result, Mapping) else {}
         self._rotation_hosts = [dict(host) for host in outcome.get("hosts") or [] if isinstance(host, Mapping)]
@@ -4599,12 +4648,17 @@ class VaultScreen(
         first = vault_key_rotated_first(outcome)
         first = f"{first} " if first else ""
         if outcome.get("rotated"):
-            self._status(self.app_sentence(first) + _rotation_summary(outcome.get("exposures")))
+            self._status(self._private_detail(
+                self.app_sentence(first) + _rotation_summary(outcome.get("exposures")),
+                lambda: tr("The SSH key was rotated. Demo mode hides the details.")))
             return
         retry = "rotate again"  # not-ui: part of an English service sentence
-        message = self.app_sentence(first + ssh_rotation_failure(outcome, retry=retry))
+        message = self._private_detail(
+            self.app_sentence(first + ssh_rotation_failure(outcome, retry=retry)),
+            lambda: tr("The SSH key rotation did not finish. Demo mode hides the details."))
         self._status(message)
-        self.app.notify(self.scrub_for_display(message), severity="error", markup=False)
+        self.app.notify(
+            self.scrub_for_display(self._without_private_detail(message)), severity="error", markup=False)
 
     def action_devices(self) -> None:
         if not self._allows_identity_action("ready"):
@@ -5615,13 +5669,18 @@ class VaultScreen(
             async with self._busy(tr('Processing access requests…'), holds_screen=True):
                 result = await _invoke(service, "process_grants", vault_id=vault_id, approval=approve, **asking)
         except Exception as exc:
-            self.app.notify(tr("Could not process grants ({reason}).", reason=self.failure_reason(exc)), severity="error", markup=False)
+            reason = self.failure_reason(exc)
+            if isinstance(exc, VaultNoAccessError):  # a sentence of its own, too long for a notice alone
+                self._status(reason)
+            else:
+                reason = tr("Could not process grants ({reason}).", reason=reason)
+            self.app.notify(reason, severity="error", markup=False)
             return
         for run in result if isinstance(result, list) else []:
             if isinstance(run, Mapping):
                 for key in ("accepted", "skipped", "pending_confirmation"):
                     learn_people(self.app, run.get(key))
-        self._status(self.app_sentence(grant_summary(result)))
+        self._status(self._outcome(grant_summary, result))
         if any(isinstance(run, Mapping) and run.get("accepted") for run in (result if isinstance(result, list) else [])):
             await self._read_after_grants(service, vault_id)
         if nothing_left_to_confirm(result):
@@ -5667,8 +5726,7 @@ class VaultScreen(
         if selected is None:
             self.app.notify(tr("Select a vault first."), severity="warning", markup=False)
             return
-        if (selected.get("kind") == "personal" or needs_app_update(selected, self._format_switch())) \
-                and self._refuse_without_access(selected):
+        if self._refuse_without_access(selected):
             return
         if self._newer_on() and self._confirm_key_change(selected):
             return
@@ -5720,7 +5778,7 @@ class VaultScreen(
                 self._status(tr("It is not known whether the vault key was changed ({reason}).", reason=reason))
                 self.query_one("#vault_status").scroll_visible(immediate=True)
                 return
-            self._status(self._words(
+            self._status(reason if isinstance(exc, VaultNoAccessError) else self._words(
                 tr("The vault key was not changed ({reason}).", reason=reason),
                 tr("Vault rotation failed ({reason}).", reason=reason),
             ))
@@ -5733,4 +5791,4 @@ class VaultScreen(
                 severity="error", markup=False,
             )
             return
-        self._status(self.app_sentence(rotation_summary(result)))
+        self._status(self._outcome(rotation_summary, result))

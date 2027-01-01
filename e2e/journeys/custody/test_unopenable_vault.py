@@ -23,8 +23,9 @@ from e2e.harness.vault_custody import (
 pytestmark = [pytest.mark.e2e_pr, pytest.mark.asyncio, pytest.mark.xdist_group("custody-unopenable")]
 
 
-def _card(t) -> str:
-    return plain(t.on_screen("#msync_vault_body").render())
+async def _card(t) -> str:
+    """The card's text; the screen builds the card again when its state changes."""
+    return plain((await t.wait_for_widget("#msync_vault_body")).render())
 
 
 async def test_memory_and_config_sync_say_the_personal_vault_cannot_be_opened(
@@ -37,7 +38,7 @@ async def test_memory_and_config_sync_say_the_personal_vault_cannot_be_opened(
     async with tui() as t:
         await open_memory_sync(t)
         await t.wait_until(lambda: status(t) == "⚪ Locked", desc="locked")
-        assert "so Memory Sync cannot read its key" in _card(t)
+        assert "so Memory Sync cannot read its key" in await _card(t)
         assert t.find("#msync_btn_open_vault") and not t.find("#msync_btn_setup")
 
         await open_config_snapshots(t)
@@ -64,7 +65,7 @@ async def test_a_replaced_vault_offers_memory_sync_set_up_again(
     async with tui() as t:
         await open_memory_sync(t)
         await t.wait_until(lambda: status(t) == "⚪ Not set up yet", desc="set up is offered")
-        assert "No passphrase needed" in _card(t)
+        assert "No passphrase needed" in await _card(t)
         assert t.find("#msync_btn_setup")
 
     assert not marker.exists()

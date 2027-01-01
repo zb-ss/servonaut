@@ -27,6 +27,19 @@ from typing import Any
 NOT_ACQUIRED = "was not acquired by Runner of type hosted"
 # Jobs that need no look: they did their work or were never meant to run.
 FINE = ("success", "skipped", "neutral")
+# Jobs that add up the results of the parts before them, by name, with how the
+# names of their parts begin and the step that checks the results. A part that
+# got no machine reports nothing, so that step fails along with it.
+COLLECTORS = {
+    **{
+        f"test ({python})": (f"unit ({python}, ", "Require every shard to have succeeded")
+        for python in ("3.10", "3.12", "3.13")
+    },
+    "end-to-end journeys / Python 3.12": (
+        "end-to-end journeys part (",
+        "Require every part to have succeeded",
+    ),
+}
 # What a release lacks when a workflow that attaches files to it gives up.
 PACKAGES = {
     "Desktop preview macOS": "the macOS desktop preview (both disk images)",
@@ -40,6 +53,38 @@ def never_got_a_machine(job: dict[str, Any], annotations: list[dict[str, Any]]) 
         and not job.get("steps")
         and any(NOT_ACQUIRED in (note.get("message") or "") for note in annotations)
     )
+
+
+def without_collectors(
+    failed: list[dict[str, Any]], annotations: dict[str, list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    """The failed jobs to judge: all but collectors of a part without a machine.
+
+    Starting that part again also runs what collects it. A collecting job is
+    left out only when one of its own parts got no machine, it failed, and the
+    check of the results is the one step of it that did not pass, by failing.
+    A cancellation, a timeout or anything else is its own matter.
+    """
+    lost = [
+        job["name"]
+        for job in failed
+        if never_got_a_machine(job, annotations.get(str(job["id"]), []))
+    ]
+
+    def follows_a_lost_part(job: dict[str, Any]) -> bool:
+        if job["name"] not in COLLECTORS or job.get("conclusion") != "failure":
+            return False
+        parts, check = COLLECTORS[job["name"]]
+        broken = [
+            (step.get("name"), step.get("conclusion"))
+            for step in job.get("steps") or []
+            if step.get("conclusion") not in FINE
+        ]
+        return broken == [(check, "failure")] and any(
+            name.startswith(parts) for name in lost
+        )
+
+    return [job for job in failed if not follows_a_lost_part(job)]
 
 
 def superseded(run: dict[str, Any], others: list[dict[str, Any]]) -> bool:
@@ -77,6 +122,7 @@ def decide(
     if not failed:
         return verdict("stop", "No job of the run failed or was cancelled.")
     annotations = facts["annotations"]
+    failed = without_collectors(failed, annotations)
     for job in failed:
         if not never_got_a_machine(job, annotations.get(str(job["id"]), [])):
             return verdict(

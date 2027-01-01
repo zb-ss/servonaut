@@ -41,6 +41,8 @@ ENV_OWNER_PID = "SERVONAUT_E2E_OWNER_PID"
 ENV_OWNER_ROOT = "SERVONAUT_E2E_OWNER_ROOT"
 # Published wheels for the upgrade journeys (see e2e/tools/fetch_previous_release.py).
 ENV_RELEASE_CACHE = "SERVONAUT_E2E_RELEASE_CACHE"
+# Which part of the suite this run is, "i/N" (see e2e/harness/ci_shard.py).
+ENV_SHARD = "SERVONAUT_E2E_SHARD"
 # Internal: lets xdist workers create their roots next to the controller's,
 # and a test put the roots of a run it starts itself in a folder of its own.
 # Unlike ENV_ROOT_BASE, which a person sets, its length is not checked.
@@ -80,6 +82,7 @@ _CARRIED_VARIABLES = (
     ENV_ARTIFACTS,
     ENV_RELEASE_CACHE,
     ENV_PREBUILT_WHEELS,
+    ENV_SHARD,
     # Opt-in old-client journey (e2e/journeys/packaged/test_old_clients_vault_custody.py).
     "SERVONAUT_E2E_OLD_CLIENT_VERSIONS",
     "PYTEST_XDIST_WORKER",

@@ -612,11 +612,129 @@ def test_ci_runs_the_real_connector_installer_on_each_system() -> None:
 def test_ci_runs_the_browser_journeys_in_their_own_job() -> None:
     jobs = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
     # Together the two end-to-end jobs run every pull-request journey once.
-    assert '-m "e2e_pr and not e2e_quarantine and not needs_browser"' in jobs["e2e"]
+    assert '-m "e2e_pr and not e2e_quarantine and not needs_browser"' in jobs["e2e-part"]
     desktop = jobs["e2e-desktop"]
     assert "playwright install --with-deps --only-shell chromium" in desktop
     assert '-m "needs_browser and e2e_pr and not e2e_quarantine"' in desktop
     assert "e2e-artifacts/" in desktop
+
+
+def _e2e_parts() -> int:
+    """How many parts the end-to-end journeys run in."""
+    job = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))["e2e-part"]
+    listed = re.search(r"^        shard: \[([0-9, ]+)\]\n        count: \[([0-9]+)\]\n", job, re.MULTILINE)
+    assert listed, job
+    shards = [int(value) for value in listed.group(1).split(",")]
+    count = int(listed.group(2))
+    assert count > 1 and shards == list(range(1, count + 1))
+    return count
+
+
+def test_ci_runs_the_journeys_in_parts_that_cover_them_all() -> None:
+    jobs = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    job = jobs["e2e-part"]
+    _e2e_parts()
+    assert "fail-fast: false" in job
+    assert re.search(r"^    timeout-minutes: 40\n", job, re.MULTILINE)
+    assert "SERVONAUT_E2E_SHARD: ${{ matrix.shard }}/${{ matrix.count }}\n" in job
+    # Without the plugin the variable does nothing and every part runs it all.
+    command = " ".join(job.split())
+    assert "python -m pytest e2e " in command and " -p e2e.harness.ci_shard " in command
+    assert " -n auto --dist loadgroup " in command
+    assert "name: e2e-failure-artifacts-${{ matrix.shard }}" in job
+    # The required name belongs to the collecting job alone.
+    assert "name: end-to-end journeys / Python 3.12\n" not in job
+
+
+def test_ci_end_to_end_job_collects_every_part() -> None:
+    jobs = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    aggregate = jobs["e2e"]
+    assert "name: end-to-end journeys / Python 3.12\n" in aggregate
+    assert "    needs: e2e-part\n" in aggregate
+    assert "    if: always()\n" in aggregate
+    assert "continue-on-error" not in aggregate + jobs["e2e-part"]
+    assert f'PARTS: "{_e2e_parts()}"\n' in aggregate
+    assert "PARTS_RESULT: ${{ needs.e2e-part.result }}\n" in aggregate
+    part_steps = _steps(jobs["e2e-part"])
+    for name in ("Record the part result", "Upload the part result"):
+        step = next(step for step in part_steps if f"name: {name}" in step)
+        assert "if: always()" in step
+    # A rerun of one part must replace its earlier artifact.
+    assert "name: e2e-result-${{ matrix.shard }}" in jobs["e2e-part"]
+    assert "pattern: e2e-result-*" in aggregate
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "success", "failure", "cancelled", "skipped", "missing",
+        "absent", "empty", "extra", "misnumbered",
+    ],
+)
+def test_ci_end_to_end_job_executes_with_exactly_the_successful_parts(
+    tmp_path: Path, result: str
+) -> None:
+    jobs = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    step = next(
+        step for step in _steps(jobs["e2e"])
+        if step.startswith("name: Require every part to have succeeded")
+    )
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    assert "${{" not in script
+    count = _e2e_parts()
+    statuses = {part: "success\n" for part in range(1, count + 1)}
+    if result in {"failure", "cancelled", "skipped"}:
+        statuses[count] = f"{result}\n"
+    elif result == "empty":
+        statuses[count] = ""
+    elif result == "missing":
+        del statuses[count]
+    elif result == "absent":
+        statuses.clear()
+    elif result == "extra":
+        statuses[count + 1] = "success\n"
+    elif result == "misnumbered":
+        statuses[count + 1] = statuses.pop(count)
+    for part, status in statuses.items():
+        directory = tmp_path / "results" / f"e2e-result-{part}"
+        directory.mkdir(parents=True)
+        (directory / "part-result.txt").write_text(status, encoding="utf-8")
+    completed = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", script],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+        env={**os.environ, "PARTS": str(count), "PARTS_RESULT": "success"},
+    )
+    assert (completed.returncode == 0) == (result == "success"), (
+        completed.stdout + completed.stderr
+    )
+    if result in {"missing", "misnumbered", "absent"}:
+        assert f"part {count}/{count} reported no result" in completed.stdout
+    if result == "extra":
+        assert f"expected {count} part results" in completed.stdout
+
+
+@pytest.mark.parametrize("outcome", ["failure", "cancelled", "skipped", ""])
+def test_ci_end_to_end_job_does_not_trust_results_of_an_earlier_attempt(
+    tmp_path: Path, outcome: str
+) -> None:
+    jobs = _jobs((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    step = next(
+        step for step in _steps(jobs["e2e"])
+        if step.startswith("name: Require every part to have succeeded")
+    )
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    count = _e2e_parts()
+    for part in range(1, count + 1):
+        directory = tmp_path / "results" / f"e2e-result-{part}"
+        directory.mkdir(parents=True)
+        (directory / "part-result.txt").write_text("success\n", encoding="utf-8")
+    completed = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", script],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+        env={**os.environ, "PARTS": str(count), "PARTS_RESULT": outcome},
+    )
+    assert completed.returncode != 0, completed.stdout
+    assert f"the parts finished as {outcome or 'unknown'}" in completed.stdout
 
 
 def test_ci_runs_the_switched_on_vault_tests_in_parts() -> None:

@@ -42,6 +42,14 @@ def _nothing_remembered_by_path():
     apt.reset_apt_status_cache_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def _no_names_said_before():
+    """Demo mode hides every name a sentence of this process had, also one from an earlier test."""
+    if display := sys.modules.get("servonaut.services.vault.display"):
+        display._SAID_NAMES.clear()
+        display._SAID_PARTS.clear()
+
+
 @pytest.fixture(params=["empty", "html", "websocket", "other-code"])
 def proxy_426(request):
     """Parse a 426 whose response has no Servonaut version-floor signal."""

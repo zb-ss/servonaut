@@ -2209,7 +2209,7 @@ def _real_grant_service(*, member_status: str = "identity_changed"):
         FakeState(
             pins=lambda: pin_data, record_item_revision=lambda *_: None,
             ask_before_access=lambda _vault_id: None, confirm_access=lambda *_: None,
-            record_vault_head=lambda *_: None,
+            record_vault_head=lambda *_, **__: None,
         ),
     )
     client._signed = AsyncMock(return_value={"accepted": [], "skipped": []})

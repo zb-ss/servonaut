@@ -37,7 +37,7 @@ from servonaut.screens._ssh_key_sources import (
     populate_local_public_key_select,
 )
 from servonaut.utils.markup import inert_text, literal, message_content
-from servonaut.screens._demo_resolve import display_text
+from servonaut.screens._demo_resolve import display_fingerprint, display_key_id, display_text
 from servonaut.screens._binding_guard import check_action_passthrough
 from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._provider_accounts import (
@@ -322,23 +322,20 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
 
     def _render_keys(self) -> None:
         """Draw the fetched keys; labels become pool key names in demo mode."""
-        def _s(x: str) -> str:
-            # Key labels are user-chosen (client names, an email address) --
-            # shown as a pool key name in demo mode, like the instance list.
-            if self.app.demo_mode and self.app.redaction_service:
-                return self.app.redaction_service.redact_key_name(x)
-            return x
-
         table = self.query_one("#hetzner_ssh_keys_table", DataTable)
+        selected = table.cursor_row
         table.clear()
         for key in self._keys:
-            fp = key.get("fingerprint", "") or ""
+            fp = display_fingerprint(self.app, str(key.get("fingerprint", "") or ""))
             table.add_row(
-                Text(inert_text(_s(str(key.get("name", ""))))),
-                Text(inert_text(str(key.get("id", "")))),
+                Text(inert_text(self._shown_name(str(key.get("name", ""))))),
+                Text(inert_text(display_key_id(self.app, str(key.get("id", ""))))),
                 Text(inert_text(fp[:32])),
                 key=str(key.get("id", "")) or str(key.get("name", "")),
             )
+        # A redraw (demo mode on or off) keeps the chosen key.
+        if 0 <= selected < len(self._keys):
+            table.move_cursor(row=selected)
         n = len(self._keys)
         if n == 0:
             self._set_status(tr(
@@ -371,12 +368,21 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
         if key is None:
             context.update(tr("Select a registered key to inspect its identity."))
             return
-        name = str(key.get("name") or "—")
-        if self.app.demo_mode and self.app.redaction_service:
-            name = self.app.redaction_service.redact_key_name(name)
-        identifier = str(key.get("id") or "—")
+        name = self._shown_name(str(key.get("name") or "—"))
+        identifier = display_key_id(self.app, str(key.get("id") or "")) or "—"
         identity = tr("ID: {identifier}", identifier=identifier)
         context.update(literal(f"{name}\n{identity}"))
+
+    def _shown_name(self, name: str) -> str:
+        """Key labels are user-chosen: a pool key name in demo mode, like the instance list."""
+        if name and self.app.demo_mode and self.app.redaction_service:
+            return self.app.redaction_service.redact_key_name(name)
+        return name
+
+    def _label_of(self, key: dict, identifier: str) -> str:
+        """What a sentence calls *key*: its name, else its id."""
+        name = str(key.get("name") or "")
+        return self._shown_name(name) if name else display_key_id(self.app, identifier)
 
     def _selected_key(self) -> dict | None:
         table = self.query_one("#hetzner_ssh_keys_table", DataTable)
@@ -577,7 +583,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
                 title=tr("Delete SSH key"),
                 description=message_content(
                     tr("Remove [bold]{name}[/bold] from your Hetzner Cloud project.", name="${name}"),
-                    name=key.get('name', identifier),
+                    name=self._label_of(key, identifier),
                 ),
                 consequences=[
                     tr("The key is removed from Hetzner's project registry"),
@@ -597,7 +603,7 @@ class HetznerSSHKeysScreen(ButtonKeysMixin, WorkspaceScreen):
             return
 
         self._set_status(
-            literal(tr("Deleting key {name}…", name=key.get('name', identifier)), "dim")
+            literal(tr("Deleting key {name}…", name=self._label_of(key, identifier)), "dim")
         )
         try:
             await svc.delete_ssh_key(identifier)

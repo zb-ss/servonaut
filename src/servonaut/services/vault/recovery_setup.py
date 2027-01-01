@@ -18,7 +18,10 @@ from servonaut.services.api_client import APIError
 
 from . import key_change_items, recovery_key_admin, rotation2, upgrade
 from .chain import VerifiedChain, VerifiedRecoveryKey
-from .display import first_recipients_sentence, key_change_notes, reported_recovery_keys_sentence, terminal_safe
+from .display import (
+    first_recipients_sentence, key_change_notes, no_longer_listed_sentence, note_people, note_said,
+    reported_recovery_keys_sentence, terminal_safe,
+)
 from .change_record import KeyChange
 from .errors import (
     CONTACT_URL, VaultUserError, add_done_before, done_before, key_change_of, say_key_changed, vault_failure_reason,
@@ -371,6 +374,7 @@ def untagged_kept(case: Case) -> list[str]:
 def kept_sentence(case: Case, escrow_id: str) -> str:
     """For a key kept from an earlier run: the sentence says which paper is meant."""
     label = record_of(case.records(), escrow_id).get("label")
+    note_said("key", label)
     name = f'"{terminal_safe(label)}" ({short_id(escrow_id)})' if is_label(label) else short_id(escrow_id)
     return _UNTAGGED_KEPT.format(name=name, url=CONTACT_URL)
 
@@ -383,7 +387,9 @@ def _change_due(vault_id: str, said: str = _CHANGE_DUE) -> str:
 def _found_by(changed: Any) -> str:
     """What the key change found, to go on with a sentence: who got it for the first time and which keys to mind."""
     answer = changed if isinstance(changed, Mapping) else {}
+    note_people(answer)
     said = [first_recipients_sentence(answer.get("first_recipients")),
+            no_longer_listed_sentence(answer.get("no_longer_listed")),
             reported_recovery_keys_sentence(answer.get("reported_recovery_keys")), *key_change_notes(answer)]
     return "".join(f" {sentence}" for sentence in said if sentence)
 
@@ -597,12 +603,23 @@ async def make(
     case = await read_case(client, vault_id)
     client.require_own_not_reported(case.vault, case.identity)
     done: list[str] = []
+    gone: list[Any] = []
+
+    async def changing() -> Any:
+        changed = await key_change()
+        if isinstance(changed, Mapping):
+            gone.extend(changed.get("no_longer_listed") or ())
+        return changed
+
     try:
-        unlisted, told = await _settle(client, vault_id, ask, key_change, done)
-        return await _make_another(client, vault_id, label, confirm, [*unlisted, *done], told)
+        unlisted, told = await _settle(client, vault_id, ask, changing, done)
+        result = await _make_another(client, vault_id, label, confirm, [*unlisted, *done], told)
     except BaseException as exc:  # also when the person stops it
         add_done_before(exc, done)
         raise
+    if gone:
+        result["no_longer_listed"] = gone
+    return result
 
 
 async def _make_another(

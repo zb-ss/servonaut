@@ -43,7 +43,9 @@ from servonaut.screens._button_keys import ButtonKeysMixin
 from servonaut.screens._busy_work import BusyWork
 from servonaut.screens._close_when_shown import CloseWhenShownMixin
 from servonaut.utils.markup import message_content
-from servonaut.screens._demo_resolve import reconcile_team_memory, replace_instances
+from servonaut.screens._demo_resolve import (
+    display_fingerprint, display_key_id, reconcile_team_memory, replace_instances,
+)
 from servonaut.screens._provider_accounts import (
     UnknownAccountError,
     account_service,
@@ -528,13 +530,7 @@ class AWSCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
             svc = self._service()
             with self._read_loading.running(tr("Loading SSH keys…")):
                 self._key_pairs = await svc.list_key_pairs(region)
-            for kp in self._key_pairs:
-                tbl.add_row(
-                    escape_cell(self._demo_key_name(kp.get("key_name", ""))),
-                    escape_cell(kp.get("key_pair_id", "")),
-                    escape_cell((kp.get("fingerprint", "") or "")[:32]),
-                    key=kp.get("key_name", ""),
-                )
+            self._render_key_pairs()
             # Pre-select using the default SSH key config from general SSH
             # settings (heuristic: if only one key, auto-select it).
             if self._key_pairs:
@@ -561,6 +557,26 @@ class AWSCreateScreen(CloseWhenShownMixin, ButtonKeysMixin, WorkspaceScreen):
                 tr("Could not load key pairs: {error}", error=exc_msg),
                 severity="error", markup=False,
             )
+
+    def _render_key_pairs(self) -> None:
+        """Draw the listed key pairs; names, ids and fingerprints are stand-ins in demo mode."""
+        table = self.query_one("#aws_keys_table", DataTable)
+        table.clear()
+        for kp in self._key_pairs:
+            fingerprint = display_fingerprint(self.app, kp.get("fingerprint", "") or "")
+            table.add_row(
+                escape_cell(self._demo_key_name(kp.get("key_name", ""))),
+                escape_cell(display_key_id(self.app, kp.get("key_pair_id", ""))),
+                escape_cell(fingerprint[:32]),
+                key=kp.get("key_name", ""),
+            )
+
+    def refresh_after_demo_toggle(self) -> None:
+        table = self.query_one("#aws_keys_table", DataTable)
+        selected = table.cursor_row
+        self._render_key_pairs()
+        if 0 <= selected < len(self._key_pairs):
+            table.move_cursor(row=selected)
 
     async def _load_subnets(self, region: str) -> None:
         tbl = self.query_one("#aws_subnets_table", DataTable)

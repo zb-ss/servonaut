@@ -147,3 +147,18 @@ def test_runs_without_grants_or_a_closed_vault_make_no_toast() -> None:
              "vault": {"vault_id": "v1"}}
     ServonautApp._announce_vault_grants(host, [quiet, {"accepted": []}])
     host.notify.assert_not_called()
+
+
+def test_the_app_says_who_is_listed_no_more_after_an_automatic_key_change() -> None:
+    from servonaut.app import ServonautApp
+
+    host = SimpleNamespace(notify=MagicMock(), demo_mode=False)
+    run = {"vault": {"kind": "team", "name": "Ops"}, "granted_members": [],
+           "no_longer_listed": [{"user_id": 3, "display_name": "Milo", "email": "milo@example.com"}]}
+    ServonautApp._announce_vault_grants(host, [run])
+
+    host.notify.assert_called_once_with(
+        'In the vault "Ops": Had access when this computer last read the vault, is no longer listed and gets '
+        "no new key: Milo <milo@example.com>.",
+        title="Vault", timeout=10, markup=False,
+    )

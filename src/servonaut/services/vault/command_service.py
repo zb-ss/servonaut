@@ -62,6 +62,7 @@ from .display import (
     key_change_notes,
     key_change_required,
     may_change_vault_key,
+    note_people,
     own_identity_reported,
     shown_text,
     terminal_safe,
@@ -159,6 +160,7 @@ from .team_vault_client import (
     VaultItemNotTrustedError,
     VaultItemSignerNotApproved,
     VaultKeyReportedError,
+    VaultNoAccessError,
     VaultStateError,
     _positive_int,
     _uuid,
@@ -372,9 +374,11 @@ def _after_key_change(key_change: Mapping[str, Any] | None) -> Iterator[None]:
     except Exception as exc:
         if key_change is None:
             raise
+        note_people(key_change)
         changed = vault_key_rotated_first({
             "vault_key_rotated": True, "members_skipped": key_change.get("skipped"),
             "first_recipients": key_change.get("first_recipients"),
+            "no_longer_listed": key_change.get("no_longer_listed"),
             "reported_recovery_keys": key_change.get("reported_recovery_keys"),
             "recovery_key_change_notes": key_change_notes(key_change)})
         raise VaultUserError(f"{vault_failure_reason(exc).rstrip('.')}. {changed}") from exc
@@ -542,6 +546,7 @@ async def _process_vault_grants(
     rotation = vault.get("rotation", {})
     reported_keys: list[Any] = []
     left_out: list[Any] = []
+    gone: list[Any] = []
     rotated_now = False
     unread: Exception | None = None
     if (
@@ -562,6 +567,7 @@ async def _process_vault_grants(
             key_notes = key_change_notes(rotated)
             unnamed = (rotated or {}).get("unnamed_holders_note")
             first = (rotated or {}).get("first_recipients")
+            gone = (rotated or {}).get("no_longer_listed") or []
             newer_rule = key_change_items.switched_on(service.vaults)
             if taken or newer_rule:
                 # The rest of this run must not use the key that was just replaced.
@@ -601,11 +607,14 @@ async def _process_vault_grants(
     run.pop("unnamed_holders_note", None)
     run.pop("reported_recovery_keys", None)
     run.pop("first_recipients", None)
+    run.pop("no_longer_listed", None)
     if unread is not None:
         run["access_counts"] = {}  # nobody was looked at after the change
         run["vault_failed"] = {**failed_run(vault, unread)["vault_failed"], "key_changed": True}
     if first is not None:
         run["first_recipients"] = first
+    if gone:
+        run["no_longer_listed"] = gone
     if reported_keys:
         run["reported_recovery_keys"] = reported_keys
     if unnamed:
@@ -768,7 +777,7 @@ async def _retry_blocked_rotations(
         try:
             rotated = await service.rotation.rotate(blocked_id, **rotating(blocked_id))
             said = {key: (rotated or {}).get(key)
-                    for key in ("recovery_keys_line", "unnamed_holders_note", "first_recipients",
+                    for key in ("recovery_keys_line", "unnamed_holders_note", "first_recipients", "no_longer_listed",
                                 "reported_items_note", "earlier_change")}
             for run in runs:
                 if str((run.get("vault") or {}).get("vault_id")) == blocked_id:
@@ -1438,12 +1447,14 @@ class VaultCommandService:
             logger.info("A vault could not be read (%s)", loggable_failure(exc))
             background.log_closed_vault(vault_id, str(closed))
             return
-        if event_type == "vault.recipient_pending" and self.config.vault.auto_grant is True:
-            background.log_blocked_vaults(await self.process_grants(vault_id=vault_id, interactive=False))
         # Rotation/exposure/enrolment events intentionally only refresh verified
         # state.  They never initiate SSH mutations or consume user consent.
-        elif event_type == "vault.rotation_required":
-            background.log_blocked_vaults(await self.process_grants(vault_id=vault_id, interactive=False))
+        if event_type == "vault.rotation_required" or (
+                event_type == "vault.recipient_pending" and self.config.vault.auto_grant is True):
+            try:
+                background.log_blocked_vaults(await self.process_grants(vault_id=vault_id, interactive=False))
+            except VaultNoAccessError:
+                background.log_no_access(vault_id)
         elif event_type in {"vault.rotated", "vault.grant_received", "vault.exposure_opened"}:
             _ = vault
 
@@ -3377,6 +3388,8 @@ class VaultCommandService:
                 result["reported_recovery_keys"] = reported
             if (first := (key_change or {}).get("first_recipients")) is not None:
                 result["first_recipients"] = first
+            if gone := (key_change or {}).get("no_longer_listed"):
+                result["no_longer_listed"] = gone
             if notes := key_change_notes(key_change):
                 result["recovery_key_change_notes"] = notes
             outcomes: list[dict[str, Any]] = result["hosts"]

@@ -342,7 +342,7 @@ async def test_rename_vault_key_updates_table_and_validates_input(
 
         # The rename modal opens with input prefilled with current name.
         modal = await wait_for_async(
-            lambda: app.screen if app.screen is not screen and app.screen.query("#vault_rename_key_input") else None,
+            lambda: app.screen if app.screen is not screen and app.screen.is_mounted else None,
             desc="the rename key modal screen",
         )
         name_input = modal.query_one("#vault_rename_key_input", Input)

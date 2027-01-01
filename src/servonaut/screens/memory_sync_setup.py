@@ -26,6 +26,7 @@ from servonaut.services.plan_labels import PRICING_URL, billing_url
 from servonaut.services.vault import platform_support
 from servonaut.screens._vault_platform_text import vault_unsupported_text
 from servonaut.screens._button_keys import ButtonKeysMixin
+from servonaut.screens._demo_resolve import display_fingerprint
 from servonaut.utils.formatting import format_utc_timestamp
 from servonaut.utils.markup import escape_markup as escape, literal, message_content
 from servonaut.widgets.action_button import action_label
@@ -1775,7 +1776,7 @@ class MemorySyncSetupScreen(ButtonKeysMixin, _MemorySyncContentMixin, WorkspaceS
                 from servonaut.services.memory.crypto import fingerprint as fp_func
                 from servonaut.services.memory.crypto import short_fingerprint
 
-                fingerprint = short_fingerprint(fp_func(material.public_key))
+                fingerprint = short_fingerprint(display_fingerprint(self.app, fp_func(material.public_key)))
             except Exception:
                 fingerprint = trc("key fingerprint", "loaded")
 
