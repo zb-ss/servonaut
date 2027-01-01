@@ -397,7 +397,15 @@ async def test_every_button_of_the_page_is_a_named_action(name: str, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_a_connector_page_shows_only_what_it_declares(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("unsupported", [False, True], ids=["vault", "no-vault"])
+async def test_a_connector_page_shows_only_what_it_declares(
+    unsupported: bool, tmp_path, monkeypatch,
+) -> None:
+    from servonaut.services.vault import platform_support
+
+    # Set for both cases: native Windows has no vault, the other systems do.
+    monkeypatch.setattr(platform_support, "vault_unsupported", lambda: unsupported)
+    own = OWN - {"bind_vault_key"} if unsupported else OWN
     use_private_caches(monkeypatch, tmp_path)
     servers = {"prod": [record("101", "web-1", public_ip="9.9.9.9")]}
     with fake_provider(frozenset(("list", "power.reboot")), servers):
@@ -409,7 +417,7 @@ async def test_a_connector_page_shows_only_what_it_declares(tmp_path, monkeypatc
                 action_of_button(button.id).id
                 for button in screen.query("#sa-body ActionButton") if _shown(button)
             }
-            assert shown == (EVERYWHERE - {"show_help"}) | OWN | {"reboot_server"}
+            assert shown == (EVERYWHERE - {"show_help"}) | own | {"reboot_server"}
             identity = screen.query_one("#server_identity").render().plain
             assert [line.partition(":")[0] for line in identity.splitlines()[2:]] == [
                 "Instance ID", "Type", "Region",
