@@ -129,10 +129,6 @@ msgstr "Ihre Anmeldung bei Servonaut ist beendet. Melden Sie sich unter „Konto
 msgid "Access granted"
 msgstr "Zugriff gewährt"
 
-#: app.py
-msgid "A team vault needs you to approve a vault identity. Open Vault and choose Process grants."
-msgstr "Ein Team-Tresor wartet darauf, dass Sie eine Tresor-Identität genehmigen. Öffnen Sie den Tresor und wählen Sie „Freigaben verarbeiten“."
-
 #: app.py screens/_ssh_key_sources.py screens/server_actions.py
 #: screens/settings/panels/vault.py screens/settings/registry.py
 #: screens/vault.py screens/vault_add_computer.py screens/vault_key_change.py
@@ -140,6 +136,10 @@ msgstr "Ein Team-Tresor wartet darauf, dass Sie eine Tresor-Identität genehmige
 #: screens/vault_upgrade.py widgets/sidebar.py
 msgid "Vault"
 msgstr "Tresor"
+
+#: app.py
+msgid "A team vault needs you to approve a vault identity. Open Vault and choose Process grants."
+msgstr "Ein Team-Tresor wartet darauf, dass Sie eine Tresor-Identität genehmigen. Öffnen Sie den Tresor und wählen Sie „Freigaben verarbeiten“."
 
 #: app.py
 msgid "Vault background access needs attention. Open Vault to review it."
@@ -2134,6 +2134,7 @@ msgstr "DNS-Änderung"
 #: screens/hetzner_load_balancer_dialogs.py screens/ovh_billing.py
 #: screens/ovh_cloud_create.py screens/ovh_dns.py screens/ovh_ip_management.py
 #: screens/ovh_manager.py screens/ovh_ssh_keys.py screens/ovh_storage.py
+#: utils/demo_display.py
 msgid "Hidden"
 msgstr "Verborgen"
 
@@ -18215,13 +18216,13 @@ msgstr "Das Projekt wurde nicht gespeichert: Sein Token funktioniert nicht."
 
 #: screens/hetzner_setup.py
 #, python-brace-format
-msgid "{name} — {cores}vCPU / {memory}GB / {architecture} / €{price}/mo"
-msgstr "{name} – {cores}vCPU / {memory}GB / {architecture} / €{price}/Monat"
+msgid "{value} (saved)"
+msgstr "{value} (gespeichert)"
 
 #: screens/hetzner_setup.py
 #, python-brace-format
-msgid "{value} (saved)"
-msgstr "{value} (gespeichert)"
+msgid "{name} — {cores}vCPU / {memory}GB / {architecture} / €{price}/mo"
+msgstr "{name} – {cores}vCPU / {memory}GB / {architecture} / €{price}/Monat"
 
 #: screens/hetzner_setup.py
 msgid "Failed to save Hetzner configuration. Check logs."
@@ -22517,6 +22518,11 @@ msgstr[1] "[bold]Geänderte Memory-Schlüssel bestätigen[/bold]"
 #: screens/memory_key_change.py
 msgid "Verify with the member"
 msgstr "Mit dem Mitglied überprüfen"
+
+#: screens/memory_key_change.py
+#, python-brace-format
+msgid "Demo mode hides the real fingerprints, so no key can be confirmed. Press {key} to turn it off."
+msgstr "Der Demomodus blendet die echten Fingerabdrücke aus, daher kann kein Schlüssel bestätigt werden. Drücken Sie {key}, um ihn auszuschalten."
 
 #: screens/memory_keys.py
 msgctxt "passphrase strength"
@@ -36095,6 +36101,18 @@ msgstr[1] "Der SSH-Schlüssel wird auf {count} Servern erneuert: Es wird eine Ve
 #, python-brace-format
 msgid "SSH-key rotation failed ({reason})."
 msgstr "Erneuerung des SSH-Schlüssels fehlgeschlagen ({reason})."
+
+#: screens/vault.py
+msgid "SSH-key rotation failed. Demo mode hides the details."
+msgstr "Erneuerung des SSH-Schlüssels fehlgeschlagen. Details sind im Demomodus verborgen."
+
+#: screens/vault.py
+msgid "The SSH key was rotated. Demo mode hides the details."
+msgstr "Der SSH-Schlüssel wurde erneuert. Details sind im Demomodus verborgen."
+
+#: screens/vault.py
+msgid "The SSH key rotation did not finish. Demo mode hides the details."
+msgstr "Die Erneuerung des SSH-Schlüssels wurde nicht abgeschlossen. Details sind im Demomodus verborgen."
 
 #: screens/vault.py
 msgid "Asking to add this computer…"
