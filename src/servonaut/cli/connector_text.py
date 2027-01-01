@@ -30,6 +30,7 @@ NO_TERMINAL = (
 )
 NOTHING_CHANGED = "Nothing was changed."
 STOPPED = "Stopped. Nothing was changed."
+STOPPED_AFTER = "Stopped. What was already installed stays installed."
 STOPPING = "Stopping…"
 NO_UPDATES = "Every connector from the list is up to date."
 # "Up to date" would say the wrong thing about one that may not run.
