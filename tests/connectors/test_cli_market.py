@@ -7,6 +7,7 @@ import argparse
 import re
 import signal
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -372,24 +373,67 @@ def test_ctrl_c_at_the_question(cli):
 
 
 @pytest.mark.parametrize("when", ["during_fetch", "during_start"])
-def test_ctrl_c_during_the_install(cli, interrupts, when):
+def test_ctrl_c_during_the_install(cli, interrupts, monkeypatch, when):
     _publish("1.0.0")
     first = cli("install", _ID, answers=["y"])
     assert first[0] == 0, first
     _publish("1.0.0", "1.0.1")
+    told = threading.Event()
+
+    def said(*words, **options) -> None:
+        print(*words, **options)
+        if words and text.STOPPING in words[0]:
+            told.set()
 
     def press() -> None:
         interrupts()
-        time_slept = time.monotonic()
-        while time.monotonic() - time_slept < 1:  # until the other thread has seen it
-            time.sleep(0.05)
+        assert told.wait(20)
 
+    monkeypatch.setattr(connector_market, "print", said, raising=False)
     setattr(cli.world, when, press)
 
     code, out, err = cli("update", _FAMILY, answers=["y"])
 
     assert code == 1 and text.STOPPING in out and text.STOPPED in err
     assert _record().version == "1.0.0"
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_ctrl_c_while_the_work_is_being_started(interrupts, monkeypatch, capsys, moment):
+    """Not one moment may be left in which the work goes on although the command says it stopped."""
+    handler = signal.getsignal(signal.SIGINT)
+    ended = []
+
+    class Pressed(threading.Thread):
+        def start(self) -> None:
+            if moment == "before":
+                signal.raise_signal(signal.SIGINT)
+            super().start()
+            if moment == "after":
+                signal.raise_signal(signal.SIGINT)
+
+    def work(cancel: threading.Event) -> str:
+        ended.append("stopped" if cancel.wait(10) else "ran to the end")
+        raise service.MarketError("cancelled")
+
+    monkeypatch.setattr(connector_market.threading, "Thread", Pressed)
+
+    with pytest.raises(service.MarketError):
+        connector_market._cancellable(work)
+
+    assert ended == ["stopped"] and capsys.readouterr().out.count(text.STOPPING) == 1
+    assert signal.getsignal(signal.SIGINT) is handler
+
+
+def test_ctrl_c_stays_switched_off_where_it_was(interrupts):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    def work(_cancel: threading.Event) -> str:
+        signal.raise_signal(signal.SIGINT)
+        return "done"
+
+    assert connector_market._cancellable(work) == "done"
+    assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
 
 
 def test_ctrl_c_while_the_list_is_fetched(cli, monkeypatch):

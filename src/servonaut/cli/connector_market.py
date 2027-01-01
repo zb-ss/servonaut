@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import argparse
 import logging
+import signal
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, List, Optional
+from typing import TYPE_CHECKING, Callable, Iterator, List, Optional
 
 import servonaut
 from servonaut.cli import connector_text as text
@@ -124,6 +126,25 @@ class _Progress:
         self._since = None
 
 
+@contextmanager
+def _ctrl_c_noted() -> Iterator[List[int]]:
+    """Ctrl+C adds to this list instead of breaking off whatever runs right then.
+
+    A list, because the handler may run while this thread holds the lock of an event.
+    """
+    presses: List[int] = []
+    before = signal.getsignal(signal.SIGINT)
+    main = threading.current_thread() is threading.main_thread()
+    if not main or before in (None, signal.SIG_IGN):  # not ours to change, or switched off on purpose
+        yield presses
+        return
+    signal.signal(signal.SIGINT, lambda number, _frame: presses.append(number))
+    try:
+        yield presses
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
 def _cancellable(work: Callable[[threading.Event], object]) -> object:
     """Run *work* aside, so that Ctrl+C asks it to stop instead of cutting it off."""
     cancel, finished, outcome = threading.Event(), threading.Event(), {}
@@ -136,15 +157,12 @@ def _cancellable(work: Callable[[threading.Event], object]) -> object:
         finally:
             finished.set()
 
-    threading.Thread(target=run, name="connector-install").start()
-    # Not ``join``: an interrupted one can report a thread that runs as ended.
-    while not finished.is_set():
-        try:
-            time.sleep(_POLL_SECONDS)
-        except KeyboardInterrupt:
-            if not cancel.is_set():
-                print(f"\n{text.STOPPING}", flush=True)
+    with _ctrl_c_noted() as presses:
+        threading.Thread(target=run, name="connector-install").start()
+        while not finished.wait(_POLL_SECONDS):
+            if presses and not cancel.is_set():
                 cancel.set()
+                print(f"\n{text.STOPPING}", flush=True)
     error = outcome.get("error")
     if error is None:
         return outcome.get("value")
