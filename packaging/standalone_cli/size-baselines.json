@@ -12,25 +12,25 @@
       "max_archive_bytes": 78909315,
       "max_expanded_bytes": 144023031,
       "measurement": {
-        "measured_on": "2026-12-30",
-        "source_commit": "a0b3e845686356de4757c465f1ec1b49690f6980",
-        "wheel_sha256": "a86c2ec4f4642fddaddc3efd433e4c016e0de9f8de7f5c5cfb45d21b7c423905"
+        "measured_on": "2027-01-01",
+        "source_commit": "aa489bccbc02e5ac4c02f8738b05bd404490f8de",
+        "wheel_sha256": "baaac5456810f42936e43f27f634b779d8516a03d18e665172a45f293bc3f2e6"
       },
       "observed": {
-        "archive_bytes": 70163797,
-        "directory_count": 1009,
-        "expanded_regular_bytes": 127436974,
-        "regular_file_count": 2249,
+        "archive_bytes": 71314064,
+        "directory_count": 1011,
+        "expanded_regular_bytes": 128725227,
+        "regular_file_count": 2265,
         "symlink_count": 0
       },
       "rationale": "Reviewed standalone CLI qualification baseline for linux-x64-ubuntu-22.04, re-measured with the cloud sign-in libraries, with 15% headroom.",
       "requirements_lock_sha256": "0ad5fea8f3e93c356164b2f740826e4ecb6f07c9f5489802b19167ca8871cc8d",
       "schema_version": 1,
-      "source_date_epoch": 1798671783,
+      "source_date_epoch": 1798765508,
       "target": "linux-x64-ubuntu-22.04",
       "toolchain": {
         "cyclonedx_bom_version": "7.3.1",
-        "hooks_sha256": "6f2f7f00f4623c9da0a33661e1c1db27c9c9b24ae56cb9bbcbb28c9019a4fae1",
+        "hooks_sha256": "c8c6b5c0d24035813cde934d247c45b762ed502a3b2230de251230442999b2f8",
         "pyinstaller_hooks_version": "2026.7",
         "pyinstaller_version": "6.22.3",
         "python_implementation": "CPython",
@@ -52,25 +52,25 @@
       "max_archive_bytes": 59153481,
       "max_expanded_bytes": 97738373,
       "measurement": {
-        "measured_on": "2026-12-30",
-        "source_commit": "a0b3e845686356de4757c465f1ec1b49690f6980",
-        "wheel_sha256": "a86c2ec4f4642fddaddc3efd433e4c016e0de9f8de7f5c5cfb45d21b7c423905"
+        "measured_on": "2027-01-01",
+        "source_commit": "aa489bccbc02e5ac4c02f8738b05bd404490f8de",
+        "wheel_sha256": "baaac5456810f42936e43f27f634b779d8516a03d18e665172a45f293bc3f2e6"
       },
       "observed": {
-        "archive_bytes": 52996140,
-        "directory_count": 1012,
-        "expanded_regular_bytes": 87199277,
-        "regular_file_count": 2244,
+        "archive_bytes": 54151602,
+        "directory_count": 1014,
+        "expanded_regular_bytes": 88496106,
+        "regular_file_count": 2260,
         "symlink_count": 4
       },
       "rationale": "Reviewed standalone CLI qualification baseline for macos-arm64, re-measured with the cloud sign-in libraries, with 15% headroom.",
       "requirements_lock_sha256": "2a1a407880d6fdeee146c357b239037d286ee45828269aeedd29f422ba3ae289",
       "schema_version": 1,
-      "source_date_epoch": 1798671783,
+      "source_date_epoch": 1798765508,
       "target": "macos-arm64",
       "toolchain": {
         "cyclonedx_bom_version": "7.3.1",
-        "hooks_sha256": "6f2f7f00f4623c9da0a33661e1c1db27c9c9b24ae56cb9bbcbb28c9019a4fae1",
+        "hooks_sha256": "c8c6b5c0d24035813cde934d247c45b762ed502a3b2230de251230442999b2f8",
         "pyinstaller_hooks_version": "2026.7",
         "pyinstaller_version": "6.22.3",
         "python_implementation": "CPython",
@@ -92,25 +92,25 @@
       "max_archive_bytes": 60448164,
       "max_expanded_bytes": 99060868,
       "measurement": {
-        "measured_on": "2026-12-31",
-        "source_commit": "a0b3e845686356de4757c465f1ec1b49690f6980",
-        "wheel_sha256": "a86c2ec4f4642fddaddc3efd433e4c016e0de9f8de7f5c5cfb45d21b7c423905"
+        "measured_on": "2027-01-01",
+        "source_commit": "aa489bccbc02e5ac4c02f8738b05bd404490f8de",
+        "wheel_sha256": "baaac5456810f42936e43f27f634b779d8516a03d18e665172a45f293bc3f2e6"
       },
       "observed": {
-        "archive_bytes": 54123634,
-        "directory_count": 1012,
-        "expanded_regular_bytes": 88349257,
-        "regular_file_count": 2244,
+        "archive_bytes": 55277896,
+        "directory_count": 1014,
+        "expanded_regular_bytes": 89646086,
+        "regular_file_count": 2260,
         "symlink_count": 4
       },
       "rationale": "Reviewed standalone CLI qualification baseline for macos-x64, re-measured with the cloud sign-in libraries, with 15% headroom.",
       "requirements_lock_sha256": "7f9d87e8ffd03b7c9fc9b8193651f8e39fe4e96298417e8d0fe46b76940b6aa2",
       "schema_version": 1,
-      "source_date_epoch": 1798671783,
+      "source_date_epoch": 1798765508,
       "target": "macos-x64",
       "toolchain": {
         "cyclonedx_bom_version": "7.3.1",
-        "hooks_sha256": "6f2f7f00f4623c9da0a33661e1c1db27c9c9b24ae56cb9bbcbb28c9019a4fae1",
+        "hooks_sha256": "c8c6b5c0d24035813cde934d247c45b762ed502a3b2230de251230442999b2f8",
         "pyinstaller_hooks_version": "2026.7",
         "pyinstaller_version": "6.22.3",
         "python_implementation": "CPython",
@@ -132,25 +132,25 @@
       "max_archive_bytes": 61933140,
       "max_expanded_bytes": 96201066,
       "measurement": {
-        "measured_on": "2026-12-30",
-        "source_commit": "a0b3e845686356de4757c465f1ec1b49690f6980",
-        "wheel_sha256": "9702337525adf60465e2d860b60ef6b59a6c73a73b95f9dc3e7d8ec41f98c6de"
+        "measured_on": "2027-01-01",
+        "source_commit": "aa489bccbc02e5ac4c02f8738b05bd404490f8de",
+        "wheel_sha256": "11dcc0b0b7c223c550e4a2ff34b495e94a3538f606bd135c8fe1e2b4c43a5f66"
       },
       "observed": {
-        "archive_bytes": 55401339,
-        "directory_count": 1030,
-        "expanded_regular_bytes": 85853125,
-        "regular_file_count": 2868,
+        "archive_bytes": 56554309,
+        "directory_count": 1032,
+        "expanded_regular_bytes": 87142149,
+        "regular_file_count": 2884,
         "symlink_count": 0
       },
       "rationale": "Reviewed standalone CLI qualification baseline for windows-x64, re-measured with the cloud sign-in libraries, with 15% headroom.",
       "requirements_lock_sha256": "4215a540a8ebcea256dbb7a55a8aeb8e7f1692da61bc85abe26b0fc3a2107a5a",
       "schema_version": 1,
-      "source_date_epoch": 1798671783,
+      "source_date_epoch": 1798765508,
       "target": "windows-x64",
       "toolchain": {
         "cyclonedx_bom_version": "7.3.1",
-        "hooks_sha256": "3bb5780b42114ee911de2d2ab3715fcfe26c22a2b04b7f4042ead09c3444ea92",
+        "hooks_sha256": "4a7b689b2aec380f09b72299584673be4f8208f1be338a5e4d83d7b8c3e31d6f",
         "pyinstaller_hooks_version": "2026.7",
         "pyinstaller_version": "6.22.3",
         "python_implementation": "CPython",
