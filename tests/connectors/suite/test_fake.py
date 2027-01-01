@@ -56,8 +56,9 @@ def test_the_stand_in_gets_no_variable_of_the_user(tmp_path, monkeypatch):
             return fake.accounts[0]
 
     account = asyncio.run(seen())
-    # LC_CTYPE is set by Python itself when no locale is set.
-    assert set(account["SEEN"].split(",")) <= {"PATH", "HOME", "USERPROFILE", "LC_CTYPE"}
+    # Python itself sets LC_CTYPE when no locale is set, and macOS the other one.
+    by_the_system = {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+    assert set(account["SEEN"].split(",")) <= {"PATH", "HOME", "USERPROFILE"} | by_the_system
     assert account["HOME"] == str(tmp_path)
 
 
