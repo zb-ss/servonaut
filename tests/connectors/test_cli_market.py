@@ -484,17 +484,50 @@ def test_ctrl_c_at_the_next_question_says_what_was_installed_stays(two_updates):
     assert code == 1 and err.strip() == text.STOPPED_AFTER and len(two_updates.asked) == 2
 
 
-def test_ctrl_c_during_an_update_that_fails_starts_no_other(two_updates, interrupts, monkeypatch):
+@pytest.mark.parametrize("argv", [("update",), ("install", "--reinstall", _ID)])
+@pytest.mark.parametrize("moment", ["before the failure", "before it is told", "after it is told"])
+def test_ctrl_c_never_hides_why_an_install_failed(
+    two_updates, interrupts, monkeypatch, moment, argv,
+):
+    told = connector_market._say_failed
+
+    def press(at: str) -> None:
+        if at == moment:
+            signal.raise_signal(signal.SIGINT)
+
     def fails(*_given, **_named):
-        signal.raise_signal(signal.SIGINT)
-        raise service.MarketError("install_failed")
+        press("before the failure")
+        raise service.MarketError("disk_full")
+
+    def say_failed(*given) -> None:
+        press("before it is told")
+        told(*given)
+        press("after it is told")
 
     monkeypatch.setattr(two_updates.world.market, "install", fails)
+    monkeypatch.setattr(connector_market, "_say_failed", say_failed)
 
-    code, _, err = two_updates("update", answers=["y", "y"])
+    code, _, err = two_updates(*argv, answers=["y", "y"])
 
-    assert code == 1 and "one of its packages could not be fetched" in err
+    assert code == 1 and err.count("the disk is full") == 1
     assert err.rstrip().endswith(text.STOPPED) and len(two_updates.asked) == 1
+
+
+def test_ctrl_c_in_the_middle_of_a_line_is_still_a_stop(interrupts, monkeypatch):
+    def printing(*_words, **_options) -> None:
+        raise RuntimeError("reentrant call inside <_io.BufferedWriter name='<stdout>'>")
+
+    monkeypatch.setattr(connector_market, "print", printing, raising=False)
+
+    with pytest.raises(KeyboardInterrupt), connector_market._ctrl_c_held() as cancel:
+        signal.raise_signal(signal.SIGINT)
+        assert cancel.is_set()
+
+
+def test_an_unexpected_error_is_not_taken_for_a_stop(interrupts):
+    with pytest.raises(ZeroDivisionError), connector_market._ctrl_c_held():
+        signal.raise_signal(signal.SIGINT)
+        raise ZeroDivisionError
 
 
 def test_ctrl_c_while_the_list_is_fetched(cli, monkeypatch):

@@ -7,12 +7,12 @@ Nothing is installed without a yes at a terminal: there is no option for it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import signal
 import sys
 import threading
 import time
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Callable, Iterator, List, Optional
 
@@ -126,12 +126,14 @@ class _Progress:
         self._since = None
 
 
-@contextmanager
+@contextlib.contextmanager
 def _ctrl_c_held() -> Iterator[threading.Event]:
     """Ctrl+C sets the event at once; the KeyboardInterrupt itself waits for the end of the block.
 
     So nothing in the block is broken off halfway, and no press is ever lost: not in the
-    moment before the work starts, and not in the one after it is done.
+    moment before the work starts, and not in the one after it is done. Tell a failure
+    inside the block, where no press can come before the message. An error that leaves the
+    block is passed on as it is: it ends the command too.
     """
     cancel = threading.Event()
     before = signal.getsignal(signal.SIGINT)
@@ -146,15 +148,16 @@ def _ctrl_c_held() -> Iterator[threading.Event]:
         if not pressed:  # a second press may land in here
             pressed = True
             cancel.set()
-            print(f"\n{text.STOPPING}", flush=True)
+            with contextlib.suppress(RuntimeError):  # this thread is in the middle of printing
+                print(f"\n{text.STOPPING}", flush=True)
 
     signal.signal(signal.SIGINT, handler)
     try:
         yield cancel
     finally:
         signal.signal(signal.SIGINT, before)
-        if pressed:
-            raise KeyboardInterrupt
+    if pressed:
+        raise KeyboardInterrupt
 
 
 def _aside(work: Callable[[], None]) -> None:
@@ -249,9 +252,9 @@ def _install_one(
         try:
             _run_install(offer, market, cancel, done)
         except MarketError as exc:
-            if cancel.is_set() and exc.code != "cancelled":  # the press ends the command below
+            if exc.code != "cancelled":  # only a press does that, and it ends the command
                 _say_failed(exc, offer)
-            raise
+            return _FAILED
         _say_installed(offer, done[-1])
     return _OK
 
@@ -388,8 +391,6 @@ def _update_one(offer: Offer, market: ConnectorMarket, manager, done: List[Recor
     try:
         return _install_one(offer, market, manager, done)
     except MarketError as exc:
-        if exc.code == "cancelled":
-            raise
         _say_failed(exc, offer)
         return _FAILED
 
