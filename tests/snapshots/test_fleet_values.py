@@ -312,8 +312,8 @@ def test_closing_the_chat_ends_a_walk_in_the_one_line_form(clipboard: _Clipboard
         await pilot.pause()
         assert _focused_value_is_shown(pilot)
         await pilot.press("f2")
-        await pilot.pause()
-        assert isinstance(pilot.app.focused, InstanceTable)
+        await _harness.wait_until(
+            pilot, lambda: isinstance(pilot.app.focused, InstanceTable), "the focus in the server list")
         before = screen.query_one(InstanceTable).cursor_row
         await pilot.press("up")
         await pilot.pause()

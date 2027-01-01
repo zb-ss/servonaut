@@ -19,8 +19,7 @@ from e2e.harness import market_hook
 from e2e.harness.fake_package_index import WHEELS, lock_file
 from e2e.harness.fake_registry import ORIGIN, connector
 from e2e.harness.marketplace import STAND_IN, Marketplace
-from servonaut.connectors import rules
-from servonaut.connectors import trust_root
+from servonaut.connectors import rules, trust_root
 from servonaut.connectors.market import reader
 from servonaut.connectors.market.lockfile import parse_lock, write_requirements
 from servonaut.connectors.market.model import ReaderSettings, Refused, State

@@ -586,6 +586,7 @@ def test_ci_runs_native_job_object_containment_only_on_windows() -> None:
 def test_ci_runs_the_connector_tests_on_every_native_runner() -> None:
     job = _jobs((WORKFLOWS / 'ci.yml').read_text(encoding='utf-8'))['native-runtime']
     assert 'os: [macos-latest, macos-15-intel, windows-latest]' in job
+    assert 'timeout-minutes: 60' in job
     steps = _steps(job)
     names = [next(
         (line for line in step.splitlines() if 'name:' in line), '') for step in steps]

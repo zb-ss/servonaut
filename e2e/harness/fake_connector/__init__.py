@@ -24,11 +24,12 @@ import pytest
 from e2e.harness.processes import armed_records, belongs_to_sandbox, stop_sandbox_pid
 from e2e.harness.terminal import TerminalRun, run_in_terminal
 
-FOLDER = Path(__file__).resolve().parent
 FAMILY = "journeycloud"
 TITLE = "Journey Cloud"
 MODULE = "journey_cloud_connector"
-_SITECUSTOMIZE = FOLDER.parent / "child_site" / "sitecustomize.py"
+_HERE = Path(__file__).resolve().parent
+FOLDER = _HERE / MODULE
+_SITECUSTOMIZE = _HERE.parent / "child_site" / "sitecustomize.py"
 _ARM_MODULE = "journey_cloud_arm"
 _GONE_TIMEOUT_SECONDS = 15.0
 _GUARD_SETTINGS = tuple(f"SERVONAUT_E2E_{name}" for name in (
@@ -70,14 +71,14 @@ def install(directory: Path, child_env: Mapping[str, str], folder: Path = FOLDER
     Args:
         child_env: The environment of the journey's children, whose guard
             settings the connector gets too.
-        folder: Where the connector's code is.
+        folder: The connector's package.
     """
     root = directory / "connector-venv"
     venv.EnvBuilder(symlinks=True, with_pip=False).create(root)
     packages = Path(sysconfig.get_path("purelib", vars={"base": str(root)}))
     arm, pth = arm_files(child_env)
     (packages / f"{_ARM_MODULE}.py").write_text(arm, encoding="utf-8")
-    (packages / "journey_cloud.pth").write_text(f"{folder}\n{pth}", encoding="utf-8")
+    (packages / "journey_cloud.pth").write_text(f"{folder.parent}\n{pth}", encoding="utf-8")
     return root / "bin" / "python"
 
 

@@ -113,7 +113,3 @@ def main() -> None:
     server.run("stdio")
     if os.environ.get("JOURNEY_CLOUD_LINGER") == "true":
         time.sleep(_LINGER_SECONDS)
-
-
-if __name__ == "__main__":
-    main()

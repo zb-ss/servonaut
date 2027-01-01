@@ -1,0 +1,60 @@
+# {{title_md}} for Servonaut
+
+A connector that lets Servonaut work with the servers of this provider, made
+by the community, not by {{title_md}}. As created, it talks to a made-up API:
+`AGENTS.md` says how to turn it into the real one, for a person or an AI agent.
+
+## What it needs
+
+The settings in `src/{{package}}/connector.toml`. Say here where each value is
+made in the provider's console and which rights it needs.
+
+{{#power}}
+## What the power actions do
+
+| Action | At this provider |
+|---|---|
+| Start | Say what happens. |
+| Stop | Say whether it asks the system to shut down or cuts the power. |
+| Reboot | Say what happens. |
+
+{{/power}}
+## What it can't do
+
+Say here what a user would expect and does not get, for example an action this
+connector leaves out, a kind of server it does not list or a value it does not
+show.
+
+## Request limits
+
+Say here which limit the provider documents and what the connector does about
+it, or that the provider documents none.
+
+## Test it
+
+```
+python -m venv .venv
+.venv/bin/python -m pip install -e ".[test]"   # Windows: .venv\Scripts\python
+.venv/bin/python -m pytest
+servonaut connector test .
+```
+
+With a real account, reading only (a secret is asked for, another setting is
+given as `--set KEY=VALUE`):
+
+```
+servonaut connector test . --live
+```
+
+## Try it in the app
+
+```
+servonaut connector run . --keep
+```
+
+## Share it
+
+Publishing in a marketplace is not open yet. How to get a connector ready and
+how other people add it: <{{submit_url}}>
+
+What a publisher name means: <{{own_name_url}}>

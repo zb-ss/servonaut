@@ -119,8 +119,7 @@ async def test_a_reviewed_read_tool_runs_at_readonly_and_a_folder_copy_does_not(
 
     removed = world.run("remove", fake_connector.FAMILY, "--yes")
     assert removed.returncode == 0, removed.describe()
-    copy = journey.directory / "folder-copy"
-    connector.write_folder_copy(copy)
+    copy = connector.write_folder_copy(journey.directory / "folder-copy")
     python = fake_connector.install(journey.directory, journey.child_env(world.sandbox), copy)
     account = world.providers.contract.get(contract.PRIMARY_ACCOUNT)
     fake_connector.add_account(

@@ -1994,7 +1994,8 @@ async def test_fleet_memory_populate_worker_survives_screen_switch_and_app_shutd
 
     async def _get_merged_fleet(**_kwargs) -> list[dict]:
         started.set()
-        await asyncio.wait_for(gate.wait(), timeout=5.0)
+        # Long enough for a slow machine: an early end is not what is tested here.
+        await asyncio.wait_for(gate.wait(), timeout=50.0)
         if fail_fetch:
             raise RuntimeError("boom")
         return [

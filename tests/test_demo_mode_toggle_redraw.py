@@ -16,6 +16,7 @@ from textual.widgets import DataTable, Input, Static
 
 from servonaut.app import ServonautApp
 from servonaut.runtime import RuntimeEvidence, resolve_runtime
+from tests._async_bounds import wait_until
 
 # Fixture identifiers: every one of them must disappear in demo mode.
 SERVER_NAME = "acme-files"
@@ -335,10 +336,7 @@ async def test_the_chat_memory_banner_and_conversation_follow_demo_mode(
         monkeypatch.setattr(app.memory_service, "stale_modules",
                             lambda iid, *_a, **_k: ["os"] if iid == real_id else [])
         await pilot.press("f2")
-        for _ in range(50):
-            await pilot.pause()
-            if app.screen.query(ChatPanel):
-                break
+        await wait_until(lambda: any(panel.is_mounted for panel in app.screen.query(ChatPanel)))
         panel = app.screen.query_one(ChatPanel)
         panel._session.messages.append(ChatMessage(role="user", content=f"Mail {contact}"))
         panel._refresh_messages()
@@ -386,10 +384,7 @@ async def test_the_chat_builds_memory_for_the_real_server_in_demo_mode(
         monkeypatch.setattr(app.memory_service, "build_report", build_report)
         monkeypatch.setattr(app, "notify", lambda message, **_kw: notes.append(str(message)))
         await pilot.press("f2")
-        for _ in range(50):
-            await pilot.pause()
-            if app.screen.query(ChatPanel):
-                break
+        await wait_until(lambda: any(panel.is_mounted for panel in app.screen.query(ChatPanel)))
         panel = app.screen.query_one(ChatPanel)
         app.action_toggle_demo()
         await _settle(pilot)
@@ -414,10 +409,7 @@ async def test_the_chat_shows_the_fleet_s_stand_ins_in_demo_mode(tmp_path, monke
     async with app.run_test(headless=True, size=(200, 60)) as pilot:
         await _settle(pilot)
         await pilot.press("f2")
-        for _ in range(50):
-            await pilot.pause()
-            if app.screen.query(ChatPanel):
-                break
+        await wait_until(lambda: any(panel.is_mounted for panel in app.screen.query(ChatPanel)))
         panel = app.screen.query_one(ChatPanel)
         app.action_toggle_demo()
         await _settle(pilot)

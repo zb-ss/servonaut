@@ -53,6 +53,7 @@ import traceback
 from collections.abc import Iterator
 from dataclasses import fields
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -77,6 +78,12 @@ class _Web(ThreadingHTTPServer):
         self.control = control
         self.listener = listener
         self.url = f"http://127.0.0.1:{self.server_port}"
+
+    def server_bind(self) -> None:
+        # ``HTTPServer`` looks up the name of its address here. Nobody needs it, and some
+        # computers, Macs above all, wait half a minute for the answer.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def handle_error(self, request: object, client_address: object) -> None:
         # A connector that stopped waiting is part of the tests. Anything else

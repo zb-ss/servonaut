@@ -680,7 +680,7 @@ jobs:
   native-runtime:
     name: ${{ matrix.os }} / Python 3.12 focused runtime
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60  # the connector tests alone take half an hour on the slowest one
     strategy:
       fail-fast: false
       matrix:

@@ -154,8 +154,9 @@ async def test_wide_chat_has_its_own_nonoverlapping_column(
             assert bar.region.bottom <= status.region.y
             assert status.region.bottom <= footer.region.y
         await pilot.press("f2")
-        await pilot.pause()
-        assert content.region.width == closed_width and not panel.display
+        await wait_until(lambda: panel._collapsed)
+        await wait_until(lambda: content.region.width == closed_width)
+        assert not panel.display
 
 
 @pytest.mark.asyncio

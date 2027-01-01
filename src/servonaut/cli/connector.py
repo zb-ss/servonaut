@@ -1,35 +1,60 @@
-"""``servonaut connector``: try a connector from a folder, list and remove.
+"""``servonaut connector``: try and test a connector from a folder, list, remove.
 
 The commands of the list of connectors are in :mod:`~servonaut.cli.connector_market`.
 
 ``run`` is for who writes a connector: it starts it once, checks its answers
 as the app does and prints a report. It saves nothing unless asked to.
+``test`` runs the named checks against the project's stand-in provider.
+``build`` packs the wheel as the registry does and prints its hashes.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import datetime
+import difflib
 import json
 import logging
 import os
-import subprocess
+import signal
 import sys
 import tempfile
 import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from servonaut.cli.prompting import read_hidden, read_line
 from servonaut.config.accounts import connector_account_problems
 from servonaut.config.manager import ConfigManager
 from servonaut.config.secrets import is_secret_ref, resolve_secret
 from servonaut.config.schema import AppConfig, ConnectorAccount, ConnectorProviderConfig
-from servonaut.connectors import accounts, registration, rules
-from servonaut.connectors.interpreter import is_own_interpreter, venv_python
-from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec, system_variables
+from servonaut.connectors import accounts, registration, rules, trust_root
+from servonaut.connectors.kit.new import (
+    QUESTIONS,
+    NewError,
+    answers,
+    check_folder,
+    family_problem,
+    helper_requirement,
+    next_commands,
+    project_files,
+    source_address,
+    write_project,
+)
+from servonaut.connectors.launch import LaunchError, LaunchSpec, build_spec
 from servonaut.connectors.limits import HostLimits, limits_from
 from servonaut.connectors.manifest import Manifest, ManifestError, Setting, load_manifest
 from servonaut.connectors.store import (
@@ -43,9 +68,12 @@ from servonaut.connectors.text import outside_text
 from servonaut.connectors.titles import title_problem
 from servonaut.providers.contract import CONTRACT_VERSION, check_listing
 
+if TYPE_CHECKING:  # every start reads this module; the suite is loaded when used
+    from servonaut.connectors.suite.project import Project
+
 logger = logging.getLogger(__name__)
 
-_OK, _FAILED = 0, 1
+_OK, _FAILED, _NOT_RUN = 0, 1, 2
 _SHOWN = 200  # characters of one text from a connector
 # Problems whose sentences ``list`` prints with the connector itself.
 _SAID_ABOVE = (
@@ -73,12 +101,6 @@ What Servonaut does not do:
 
 Continue only if you trust the author and the source."""
 
-_MAKE_ENVIRONMENT = (
-    "Make one in the connector's folder with `{python} -m venv .venv` and then "
-    "`{inside} -m pip install -e .`, or name another Python with --python."
-)
-
-
 class _Refused(Exception):
     """What the command can't do, in words for the user."""
 
@@ -87,30 +109,47 @@ _MARKET = ("search", "info", "install", "update", "verify")
 
 
 def add_market_parsers(actions: argparse._SubParsersAction) -> None:
-    """Their arguments only: the marketplace is loaded when one of them runs."""
-    search = actions.add_parser("search", help="Look through the list of connectors.")
+    """Their arguments only: the marketplace is loaded when one of them runs.
+
+    While it is not open they are left out of the help: typed by hand they
+    still say so.
+    """
+    def command(name: str, text: str) -> argparse.ArgumentParser:
+        # No key pinned yet: nothing can be fetched, installed or checked.
+        listed = {"help": text} if trust_root.RECOVERY_KEYS else {}
+        return actions.add_parser(name, **listed)
+
+    search = command("search", "Look through the list of connectors.")
     search.add_argument("words", nargs="?", default="", help="What to look for.")
-    info = actions.add_parser("info", help="Show what a connector is and may do.")
+    info = command("info", "Show what a connector is and may do.")
     info.add_argument("connector", help="Its name, as `connector search` shows it.")
-    install = actions.add_parser("install", help="Install a connector from the list.")
+    install = command("install", "Install a connector from the list.")
     install.add_argument("connector")
     install.add_argument(
         "--reinstall", action="store_true", help="Install the same version again.",
     )
-    update = actions.add_parser("update", help="Update connectors from the list.")
+    update = command("update", "Update connectors from the list.")
     update.add_argument("connector", nargs="?", help="Default: every one.")
     update.add_argument("--check", action="store_true", help="Only show what is newer.")
-    verify = actions.add_parser("verify", help="Check the files of an installed connector.")
+    verify = command("verify", "Check the files of an installed connector.")
     verify.add_argument("connector")
 
 
 def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
-    """Register ``servonaut connector``. No help text: it is not listed yet."""
-    connector = subparsers.add_parser("connector")
-    actions = connector.add_subparsers(dest="connector_command")
+    """Register ``servonaut connector``."""
+    connector = subparsers.add_parser(
+        "connector", help="Write, test and add connectors.",
+        description="A connector lets Servonaut work with the servers of one more provider.",
+    )
+    connector.set_defaults(connector_parser=connector)
+    actions = connector.add_subparsers(dest="connector_command", metavar="COMMAND")
+
+    _add_new_parser(actions)
+    _add_test_parser(actions)
+    _add_build_parser(actions)
 
     run = actions.add_parser("run", help="Start a connector from a folder and check it.")
-    run.add_argument("folder", help="The folder that holds connector.toml.")
+    run.add_argument("folder", help="The connector's project folder.")
     run.add_argument(
         "--python",
         help="The Python the connector is installed into. Default: the folder's .venv.",
@@ -137,6 +176,65 @@ def add_connector_parser(subparsers: argparse._SubParsersAction) -> None:
     remove.add_argument("--yes", action="store_true", help="Do not ask for confirmation.")
 
 
+def _add_build_parser(actions: argparse._SubParsersAction) -> None:
+    command = actions.add_parser("build", help="Pack a connector and print its hashes.")
+    command.add_argument("folder", nargs="?", default=".", help="The project folder.")
+    command.add_argument("--out", help="Where the wheel goes. Default: the project's dist.")
+
+
+def _add_test_parser(actions: argparse._SubParsersAction) -> None:
+    test = actions.add_parser(
+        "test", help="Check a connector against its stand-in for the provider.",
+    )
+    test.add_argument("folder", nargs="?", default=".", help="The project folder.")
+    test.add_argument(
+        "--python",
+        help="The Python the connector is installed into. Default: the folder's .venv.",
+    )
+    test.add_argument(
+        "--only", action="append", default=[], metavar="CHECK", help="Run this check only.",
+    )
+    test.add_argument(
+        "--explain", nargs="?", const="", metavar="CHECK",
+        help="Say what a check is about; without a name, list them all.",
+    )
+    test.add_argument(
+        "--live", action="store_true",
+        help="Run the checks that only read, against the real provider.",
+    )
+    test.add_argument("--account", help="With --live: a saved account's name.")
+    test.add_argument(
+        "--set", action="append", default=[], metavar="KEY=VALUE", dest="values",
+        help="With --live: a setting of an account that is not saved.",
+    )
+    test.add_argument(
+        "--expect-servers", type=int, metavar="N",
+        help="With --live: how many servers the account has.",
+    )
+    test.add_argument(
+        "--try-wrong-credential", action="store_true",
+        help="With --live: also sign in once with a wrong secret.",
+    )
+    test.set_defaults(label=None)
+    test.add_argument("--json", action="store_true", help="Print the result as JSON.")
+
+
+def _add_new_parser(actions: argparse._SubParsersAction) -> None:
+    command = actions.add_parser("new", help="Make the project of a new connector.")
+    command.add_argument("family", help="The connector's name, like acme-cloud.")
+    command.add_argument("--folder", help="Default: ./servonaut-<name>.")
+    for question in QUESTIONS:
+        command.add_argument(question.option, dest=question.key, help=question.short or question.text)
+    command.add_argument(
+        "--source", metavar="ADDRESS", help="Where the source code is.",
+    )
+    command.add_argument(
+        "--helper", metavar="PATH_OR_ADDRESS",
+        help="Take servonaut-connector from here instead of PyPI.",
+    )
+    command.add_argument("--yes", action="store_true", help="Take the defaults.")
+
+
 def _add_account_parser(actions: argparse._SubParsersAction) -> None:
     account = actions.add_parser("account", help="Add or remove a connector's account.")
     verbs = account.add_subparsers(dest="account_command")
@@ -150,6 +248,12 @@ def _add_account_parser(actions: argparse._SubParsersAction) -> None:
 
 
 def handle_connector_command(args: argparse.Namespace) -> int:
+    if args.connector_command == "new":
+        return _new(args)  # reads neither the config nor any secret
+    if args.connector_command == "build":
+        return _build(args)  # reads neither the config nor any secret
+    if args.connector_command == "test":
+        return _test(args)  # reads neither the config nor any secret
     handlers = {"run": _run, "list": _list, "remove": _remove, "account": _account_command}
     handler = handlers.get(args.connector_command)
     if args.connector_command in _MARKET:
@@ -157,15 +261,17 @@ def handle_connector_command(args: argparse.Namespace) -> int:
 
         handler = connector_market.handle
     if handler is None:
-        print(
-            f"Usage: servonaut connector {{{','.join((*_MARKET, *handlers))}}}",
-            file=sys.stderr,
-        )
+        args.connector_parser.print_help(sys.stderr)
         return 2
+    from servonaut.connectors.suite.project import ProjectError
+
     manager = ConfigManager(Path(args.config) if getattr(args, "config", None) else None)
+    # ``run`` starts a connector in a temporary folder, which has to go with it.
+    stops = _stops_like_ctrl_c() if handler is _run else nullcontext()
     try:
-        return handler(args, manager)
-    except (_Refused, StoreError, ManifestError, LaunchError) as exc:
+        with stops:
+            return handler(args, manager)
+    except (_Refused, ProjectError, StoreError, ManifestError, LaunchError) as exc:
         print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
         return _FAILED
     except (EOFError, KeyboardInterrupt):
@@ -173,6 +279,23 @@ def handle_connector_command(args: argparse.Namespace) -> int:
         return _FAILED
     finally:
         registration.shutdown()
+
+
+@contextmanager
+def _stops_like_ctrl_c() -> Iterator[None]:
+    """A kill signal ends the run as Ctrl+C does, so that nothing is left behind."""
+    def stop(_number: int, frame: Any) -> None:
+        ctrl_c = signal.getsignal(signal.SIGINT)
+        if callable(ctrl_c):
+            ctrl_c(signal.SIGINT, frame)
+        else:  # started in the background, where Ctrl+C is ignored
+            raise KeyboardInterrupt
+
+    before = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before or signal.SIG_DFL)
 
 
 def _store(limits: HostLimits) -> ConnectorStore:
@@ -183,26 +306,232 @@ def _clean(value: object) -> str:
     return outside_text(value, _SHOWN)
 
 
-# -- run -------------------------------------------------------------------------
+# -- new -------------------------------------------------------------------------
 
 
-def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
-    config = manager.get()
-    limits = limits_from(config)
-    folder = Path(args.folder).expanduser().resolve()
-    manifest = load_manifest(folder / accounts.MANIFEST_NAME)
+def _new(args: argparse.Namespace) -> int:
+    folder = Path(args.folder or f"servonaut-{args.family}").expanduser()
+    given = {question.key: getattr(args, question.key) for question in QUESTIONS}
+    ask = input if sys.stdin.isatty() and not args.yes else None
+    try:
+        # A name or folder that can't be used is said before the questions.
+        problem = family_problem(args.family)
+        if problem:
+            raise NewError(problem)
+        check_folder(folder)
+        helper = helper_requirement(args.helper)
+        source = None if args.source is None else source_address(args.source)
+        found = answers(args.family, given, yes=args.yes, ask=ask, tell=print)
+        if source:
+            found["source"] = source
+        write_project(folder, project_files(found, helper))
+    except NewError as exc:
+        print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
+        for line in exc.lines:
+            print(f"  {outside_text(line, 4 * _SHOWN)}", file=sys.stderr)
+        return _NOT_RUN
+    except (EOFError, KeyboardInterrupt):
+        print("\nStopped. Nothing was made.", file=sys.stderr)
+        return _NOT_RUN
+    print(f"Made {_clean(str(folder))}. AGENTS.md in it says how to build the connector.")
+    print("Next:")
+    for command in next_commands(folder):
+        print(f"  {command}")
+    if args.helper is not None:
+        _say_helper(helper)
+    return _OK
+
+
+def _say_helper(written: str) -> None:
+    print(
+        f"\nWritten into pyproject.toml: {_clean(written)}\n"
+        "Others can't install that, and your folder names are in it. Before you "
+        f"publish, put {helper_requirement()} there instead and remove "
+        "[tool.hatch.metadata]."
+    )
+
+
+# -- build -----------------------------------------------------------------------
+
+
+def _build(args: argparse.Namespace) -> int:
+    from servonaut.connectors.kit.build import BuildError, build
+    from servonaut.connectors.packer import PackError
+    from servonaut.connectors.suite.project import ProjectError
+
+    try:
+        built = build(
+            Path(args.folder).expanduser().resolve(),
+            Path(args.out).expanduser() if args.out else None,
+        )
+    except (BuildError, PackError, ProjectError, ManifestError, OSError) as exc:
+        print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
+        return _FAILED
+    if built.made_lock:
+        print("Wrote an empty requirements.lock: the project has no dependencies. Commit it.")
+    for warning in built.warnings:
+        print(f"Warning: {outside_text(warning, 4 * _SHOWN)}", file=sys.stderr)
+    print(f"Packed {_clean(str(built.wheel))} ({built.size} bytes).")
+    print("\nThe submission file:\n")
+    print(built.submission, end="")
+    return _OK
+
+
+# -- test ------------------------------------------------------------------------
+
+
+def _say_unknown(name: str, names: List[str]) -> None:
+    near = difflib.get_close_matches(name, names, n=3)
+    hint = f" Did you mean {', '.join(near)}?" if near else ""
+    print(
+        f"Error: there is no check {_clean(name)}.{hint} "
+        "`servonaut connector test --explain` lists them all.", file=sys.stderr,
+    )
+
+
+def _explain(name: str, checks: Sequence[Any], find_check: Callable) -> None:
+    if not name:
+        width = max(len(check.name) for check in checks)
+        for check in checks:
+            print(f"{check.name:<{width}}  {check.catches}")
+        return
+    check = find_check(name)
+    print(f"{check.name}\nCatches: {check.catches}\nWhy: {check.why}\nDo: {check.fix}")
+
+
+@contextmanager
+def _progress(shown: bool) -> Iterator[Optional[Callable[[int, int, str], None]]]:
+    """One line on standard error saying which check runs; cleared at the end."""
+    if not shown:
+        yield None
+        return
+    # The line is rewritten with a carriage return, which the CLI's guard would
+    # print as text. Only the app's own check names go through here.
+    from servonaut.utils.terminal_output import unprotected  # loads textual
+
+    terminal = unprotected(sys.stderr)
+    width = 0
+
+    def tell(number: int, total: int, name: str) -> None:
+        nonlocal width
+        text = f"{number} of {total}  {name}"
+        width = max(width, len(text))
+        print(f"\r{text:<{width}}", end="", file=terminal, flush=True)
+
+    try:
+        yield tell
+    finally:
+        if width:
+            print(f"\r{'':<{width}}\r", end="", file=terminal, flush=True)
+
+
+def _test(args: argparse.Namespace) -> int:
+    # Imported here: the checks load ``mcp``, which every start must not need.
+    from servonaut.connectors.suite.project import ProjectError
+    from servonaut.connectors.suite.runner import CHECKS, find_check, run_checks
+
+    for name in [*args.only, *([args.explain] if args.explain else [])]:
+        if find_check(name) is None:
+            _say_unknown(name, [check.name for check in CHECKS])
+            return _NOT_RUN
+    given = args.account or args.values or args.expect_servers is not None
+    if not args.live and (given or args.try_wrong_credential):
+        print("Error: --account, --set, --expect-servers and --try-wrong-credential "
+              "go with --live.", file=sys.stderr)
+        return _NOT_RUN
+    if args.explain is not None:
+        _explain(args.explain, CHECKS, find_check)
+        return _OK
+    try:
+        folder = Path(args.folder).expanduser().resolve()
+        shown = sys.stderr.isatty() and not args.json
+        with _stops_like_ctrl_c(), _progress(shown) as progress:
+            if args.live:
+                report = _test_live(args, folder, progress)
+            else:
+                report = asyncio.run(
+                    run_checks(folder, args.python, args.only, progress=progress),
+                )
+    except (_Refused, ProjectError, StoreError, ManifestError, LaunchError) as exc:
+        print(f"Error: {outside_text(str(exc), 4 * _SHOWN)}", file=sys.stderr)
+        return _NOT_RUN
+    except KeyboardInterrupt:
+        print("\nStopped. Nothing was changed.", file=sys.stderr)
+        return _NOT_RUN
+    if args.json:
+        print(json.dumps(report.data(), indent=2))
+    # The JSON of a real account leaves the messages out; the person still reads them.
+    if not args.json or args.live:
+        for line in report.lines():
+            print(line, file=sys.stderr if args.json else sys.stdout)
+    return report.exit_code
+
+
+def _test_live(args: argparse.Namespace, folder: Path, progress: Optional[Callable]) -> Any:
+    """``--live``: the only test that reads the user's config, for the account."""
+    from servonaut.connectors.suite.bench import default_limits
+    from servonaut.connectors.suite.project import find_project
+    from servonaut.connectors.suite.runner import run_live
+
+    config = ConfigManager().get()
+    limits = default_limits()
+    project = find_project(folder)
+    manifest, record = _from_folder(project, args.python, limits)
+    if args.account:
+        _check_publisher(_store(limits), manifest)
+    account = _account(args, config, manifest)
+    if args.account:
+        _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
+    # Windows keeps a folder while a process that is just ending still uses it.
+    with tempfile.TemporaryDirectory(
+        prefix="servonaut-connector-", ignore_cleanup_errors=True,
+    ) as home:
+        (Path(home) / "tmp").mkdir()
+        # Proxy settings are the user's: the provider may be reachable only so.
+        spec = build_spec(
+            record, manifest, account, limits_from(config), os.environ, Path(home),
+        )
+        return asyncio.run(run_live(
+            project, spec, args.only, args.expect_servers, args.try_wrong_credential,
+            progress=progress,
+        ))
+
+
+def _from_folder(
+    project: Project, python: Optional[str], limits: HostLimits,
+) -> Tuple[Manifest, Record]:
+    """The manifest and record of a folder that may be run."""
+    from servonaut.connectors.suite.project import (
+        check_python_version,
+        find_interpreter,
+        new_record,
+    )
+
+    manifest = load_manifest(project.manifest_path)
     if manifest.contract != CONTRACT_VERSION:
         raise _Refused(f"{manifest.title} needs a newer version of Servonaut.")
     refused = title_problem(manifest.title)
     if refused:
         raise _Refused(f"{refused} Give it another title in connector.toml.")
+    interpreter = find_interpreter(python, project.root)
+    check_python_version(interpreter, manifest, limits)
+    return manifest, new_record(project.package, interpreter, manifest)
+
+
+# -- run -------------------------------------------------------------------------
+
+
+def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
+    from servonaut.connectors.suite.project import find_project
+
+    config = manager.get()
+    limits = limits_from(config)
+    project = find_project(Path(args.folder).expanduser().resolve())
     if args.keep:
         _check_may_keep()
+    manifest, record = _from_folder(project, args.python, limits)
     if args.keep or args.account:
         _check_publisher(_store(limits), manifest)
-    python = _interpreter(args.python, folder)
-    _check_version(python, manifest, limits)
-    record = _record(folder, python, manifest)
     account = _account(args, config, manifest)
     if args.account:
         _confirm_account_use(_store(limits).record(manifest.family), record, account.label)
@@ -214,64 +543,13 @@ def _run(args: argparse.Namespace, manager: ConfigManager) -> int:
     ) as home:
         (Path(home) / "tmp").mkdir()
         spec = build_spec(record, manifest, account, limits, os.environ, Path(home))
-        clean = _check(spec, limits)
+        clean = _check(project, spec, limits)
     if args.keep:
         if clean is None:
             raise _Refused("The connector did not work, so it was not added.")
         _keep(args, manager, record, None if args.account else account)
         return _OK  # added, which is what was asked for; the findings are shown
     return _OK if clean else _FAILED
-
-
-def _interpreter(given: Optional[str], folder: Path) -> str:
-    """The Python named, else the one of the folder's ``.venv``; never the app's."""
-    default = venv_python(folder)
-    how = _MAKE_ENVIRONMENT.format(
-        python="py" if os.name == "nt" else "python3",
-        inside=default.relative_to(folder),
-    )
-    if not given and not os.path.isfile(default):
-        raise _Refused(f"The folder has no .venv. {how}")
-    # Not resolved: only the link finds a virtual environment's packages.
-    python = os.path.abspath(os.path.expanduser(given or str(default)))
-    if not (os.path.isfile(python) and os.access(python, os.X_OK)):
-        raise _Refused(f"{python} is not a program that can be run.")
-    if is_own_interpreter(python):
-        raise _Refused(
-            f"{python} is the Python of Servonaut itself, and no connector may run in "
-            f"it. {how}"
-        )
-    return python
-
-
-def _check_version(python: str, manifest: Manifest, limits: HostLimits) -> None:
-    """The interpreter is at least what ``runtime.python`` (">=3.N") asks for."""
-    command = [python, "-I", "-c", "import sys; print(*sys.version_info[:2])"]
-    try:
-        done = subprocess.run(
-            command, capture_output=True, text=True, check=True,
-            timeout=limits.start_timeout_seconds,
-            # What the connector gets too: Python on Windows needs more than a PATH.
-            env=system_variables(os.environ, os.name),
-        )
-        found = tuple(int(part) for part in done.stdout.split())
-        if len(found) != 2:
-            raise ValueError
-    except (OSError, ValueError, subprocess.SubprocessError):
-        raise _Refused(f"The version of {python} could not be read.") from None
-    wanted = manifest.python_requires.removeprefix(">=")
-    if found < tuple(int(part) for part in wanted.split(".")):
-        raise _Refused(f"{manifest.title} needs Python {wanted} or newer.")
-
-
-def _record(folder: Path, python: str, manifest: Manifest) -> Record:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    return Record(
-        family=manifest.family, id=manifest.id, title=manifest.title,
-        version=manifest.version, origin=ORIGIN_FOLDER, path=str(folder), python=python,
-        module=manifest.module, manifest_sha256=manifest.sha256,
-        added_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-    )
 
 
 def _section(config: AppConfig, family: str) -> Optional[ConnectorProviderConfig]:
@@ -364,16 +642,22 @@ def _ask_secrets(account: ConnectorAccount, manifest: Manifest) -> None:
         account.secrets[setting.key] = value
 
 
-def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
-    """Start it once and print what it did.
+def _check(project: Project, spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
+    """Start it once, run the checks that need no stand-in and print what it did.
 
     Returns:
         None when it did not work, False when it works but breaks the contract
         somewhere, True when nothing was found.
     """
-    from servonaut.connectors.host import get_host
+    # Imported here: these load ``mcp``, which every start must not need.
+    from servonaut.connectors.process import stderr_tail
+    from servonaut.connectors.suite.bench import CouldNotRun
+    from servonaut.connectors.suite.runner import run_for_account
 
-    report = asyncio.run(get_host(limits).probe(spec, full=True))
+    try:
+        visit, results = asyncio.run(run_for_account(project, spec, limits))
+    except CouldNotRun as exc:
+        raise _Refused(str(exc)) from None
     manifest = spec.manifest
     print(f"{manifest.title} {registration.UNREVIEWED}, {manifest.id} {manifest.version}")
     # The spec's hosts: an address the user gave stands where the manifest has ``{key}``.
@@ -381,32 +665,29 @@ def _check(spec: LaunchSpec, limits: HostLimits) -> Optional[bool]:
     print(f"Contacts, by its own account: {hosts}")
     for notice in spec.notices:
         print(f"Note: {notice}")
-    findings: List[str] = []
-    if report.described is not None:
-        print("Can: " + ", ".join(sorted(report.described.capabilities)))
-        findings += report.described.warnings
-    if report.listing is not None:
-        findings += _print_listing(spec.family, report.listing)
-    if report.complete_unstated:
-        findings.append('A page of the server list has no "complete" that is true or false.')
-    if manifest.tools:  # names an agent would not be offered
-        from servonaut.connectors.tools import name_problems
-
-        findings += [message for _code, message in name_problems(manifest)]
-    _print_timings(report, limits)
-    for line in report.stderr_tail:
+    if visit.described is not None:
+        print("Can: " + ", ".join(sorted(manifest.capabilities)))
+    if visit.listed is not None and visit.listed.listing is not None:
+        _print_listing(spec.family, visit.listed.listing)
+    _print_timings(visit, limits)
+    for line in stderr_tail(visit.info, limits.transport, spec.secrets):
         print(f"  it wrote: {line}")
-    if report.error is not None:
-        print(f"Failed: {_clean(report.error.message)}")
+    failure = visit.failure or (str(visit.error) if visit.error else "")
+    if failure:
+        print(f"Failed: {_clean(failure)}")
         return None
+    findings = [
+        line for item in results if item.status == "failed"
+        for line in item.message.split("\n")
+    ]
     for finding in findings:
         print(f"Contract finding: {_clean(finding)}")
     print("No findings." if not findings else f"Findings: {len(findings)}.")
     return not findings
 
 
-def _print_listing(family: str, listing: Any) -> List[str]:
-    """Print the servers and problems; returns the contract findings."""
+def _print_listing(family: str, listing: Any) -> None:
+    """Print the servers and problems."""
     checked, rejected = check_listing(family, listing)
     print(f"Servers: {len(checked.servers)}")
     if not checked.complete:
@@ -422,15 +703,14 @@ def _print_listing(family: str, listing: Any) -> List[str]:
     for problem in checked.problems:
         if problem not in rejected:
             print(f"Problem ({problem.code.value}): {_clean(problem.message)}")
-    return [problem.message for problem in rejected]
 
 
-def _print_timings(report: Any, limits: HostLimits) -> None:
-    started = report.start_seconds
+def _print_timings(visit: Any, limits: HostLimits) -> None:
+    started = visit.start_seconds
     if started is None:
-        print(f"Took {report.seconds:.1f} s.")
+        print(f"Took {visit.seconds:.1f} s.")
         return
-    print(f"Started in {started:.1f} s, {report.seconds:.1f} s in all.")
+    print(f"Started in {started:.1f} s, {visit.seconds:.1f} s in all.")
     if started > limits.slow_start_warning_seconds:
         print(
             "Warning: it starts slowly. A command that looks a server up may give up "

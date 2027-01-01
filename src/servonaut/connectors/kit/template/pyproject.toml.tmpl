@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "servonaut-{{family}}"
+version = "0.1.0"
+description = {{summary_toml}}
+readme = "README.md"
+license = { text = "{{license}}" }
+requires-python = ">=3.11"
+dependencies = [{{helper_toml}}]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+{{#direct}}
+[tool.hatch.metadata]
+allow-direct-references = true
+
+{{/direct}}
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{package}}"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

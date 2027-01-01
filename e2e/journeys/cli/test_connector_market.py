@@ -341,6 +341,7 @@ def test_ctrl_c_during_an_install_changes_nothing(world):
         app.press(b"\x03")
         assert app.finish() == 1
     assert "Stopped. Nothing was changed." in app.text, app.text
+    assert "failed" not in app.text
     assert not [pid for pid in installer if belongs_to_sandbox(pid, world.root)]
     assert world.installed_record() is None and world.left_over("staging") == set()
 

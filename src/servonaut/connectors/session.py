@@ -39,7 +39,8 @@ DESCRIBE = "servonaut_describe"
 LIST_SERVERS = "servonaut_list_servers"
 SERVER_STATE = "servonaut_server_state"
 POWER = "servonaut_power"
-_CONTRACT_TOOLS = (DESCRIBE, LIST_SERVERS, SERVER_STATE, POWER)
+CONTRACT_TOOLS = (DESCRIBE, LIST_SERVERS, SERVER_STATE, POWER)
+OUTPUT_SCHEMA_WARNING = "It declares an output schema, which it should not."
 _CLOSED = (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
 _VERSION_MAX = 32
 # More capabilities than there are; the rest of a longer list is not read.
@@ -133,14 +134,14 @@ class ConnectorSession:
         if missing:
             raise self._refused("tools", "does not offer the tools its manifest needs")
         answer = await self._request(DESCRIBE, {}, self._limits.start_timeout_seconds)
-        warnings = ["It declares an output schema, which it should not."] * declared_schema
+        warnings = [OUTPUT_SCHEMA_WARNING] * declared_schema
         return self._checked(
             answer, str(initialized.protocolVersion), tools, warnings,
         )
 
     async def _tool_names(self) -> Tuple[FrozenSet[str], bool]:
         """The connector's tools, and whether one declares an output schema."""
-        limit = self._limits.max_tools + len(_CONTRACT_TOOLS)
+        limit = self._limits.max_tools + len(CONTRACT_TOOLS)
         names: set = set()
         declared_schema = False
         cursor: Optional[str] = None
@@ -205,6 +206,16 @@ class ConnectorSession:
             )
         return await self._request(tool, arguments, timeout)
 
+    async def answer(
+        self, tool: str, arguments: Dict[str, Any], timeout: float,
+    ) -> types.CallToolResult:
+        """A result as it came: no capability check and no cleaning.
+
+        For the connector tests, which judge the connector and not the app.
+        Nothing it returns may be shown.
+        """
+        return await self._send_request(tool, arguments, timeout)
+
     async def call_tool(
         self, tool: str, arguments: Dict[str, Any], timeout: float,
     ) -> ToolAnswer:
@@ -238,7 +249,7 @@ class ConnectorSession:
     def _require_own(self, tool: str) -> None:
         if (
             "tools" not in self.described.capabilities
-            or tool in _CONTRACT_TOOLS
+            or tool in CONTRACT_TOOLS
             or tool not in self.described.tools
         ):
             raise ProviderError(
