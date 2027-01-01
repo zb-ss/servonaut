@@ -225,6 +225,7 @@ def test_the_command_line_does_not_load_mcp_until_a_test_runs(tmp_path):
     assert done.stdout == "False\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows allows no such folder name")
 @pytest.mark.parametrize("words", [[], ["--live"]])
 def test_text_from_outside_is_cleaned_in_an_error(capsys, tmp_path, words):
     folder = tmp_path / "bad\x1b[31mname"

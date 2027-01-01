@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "servonaut-connector"
-version = "1.0.0"
+version = "1.0.1"
 description = "Write a Servonaut provider connector as a few plain Python functions"
 readme = "README.md"
 license = "MIT"

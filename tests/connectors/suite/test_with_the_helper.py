@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import sysconfig
 import venv
 from pathlib import Path
 
@@ -17,6 +16,8 @@ import pytest
 from servonaut.connectors.kit import new
 from servonaut.connectors.suite.bench import default_limits
 from servonaut.connectors.suite.runner import run_checks
+
+from ..session_setup import borrow_libraries
 
 pytestmark = pytest.mark.skipif(sys.version_info < (3, 11), reason="the helper needs 3.11")
 
@@ -30,13 +31,8 @@ def project(folder: Path) -> Path:
     shutil.copy(KIT / "tests" / "fake_examplecloud.py", folder / "tests" / "fake_api.py")
     root = folder / ".venv"
     venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(root)
-    paths = {"base": str(root), "platbase": str(root)}
-    site = Path(sysconfig.get_path("purelib", vars=paths))
     # The helper from this folder, its libraries from the tests' environment.
-    libraries = [pytest.importorskip(name) for name in ("httpx", "mcp", "anyio")]
-    found = dict.fromkeys(str(Path(item.__file__).parents[1]) for item in libraries)
-    lines = [str(folder / "src"), str(KIT / "src"), *found]
-    (site / "example.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    borrow_libraries(root, [folder / "src", KIT / "src"], ("httpx", "mcp", "anyio"))
     return folder
 
 

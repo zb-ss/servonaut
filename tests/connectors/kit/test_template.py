@@ -9,7 +9,6 @@ import os
 import re
 import subprocess
 import sys
-import sysconfig
 import venv
 from pathlib import Path
 
@@ -18,6 +17,8 @@ import pytest
 from servonaut.connectors.kit import new
 from servonaut.connectors.manifest import parse_manifest
 from servonaut.connectors.suite.runner import CHECKS, run_checks
+
+from ..session_setup import borrow_libraries
 
 ROOT = Path(__file__).resolve().parents[3]
 KIT = ROOT / "connector-kit"
@@ -107,18 +108,10 @@ def environment(folder: Path) -> str:
         for wanted in ([str(KIT)], ["-e", f"{folder}[test]"]):
             subprocess.run([python, "-m", "pip", "install", "-q", *wanted], check=True)
     else:
-        borrow(folder, root)
+        borrow_libraries(
+            root, [folder / "src", KIT / "src"], ("httpx", "mcp", "anyio", "pytest"),
+        )
     return python
-
-
-def borrow(folder: Path, root: Path) -> None:
-    """The helper's libraries from the tests' environment: nothing is downloaded."""
-    paths = {"base": str(root), "platbase": str(root)}
-    site = Path(sysconfig.get_path("purelib", vars=paths))
-    libraries = [pytest.importorskip(name) for name in ("httpx", "mcp", "anyio", "pytest")]
-    found = dict.fromkeys(str(Path(item.__file__).parents[1]) for item in libraries)
-    lines = [str(folder / "src"), str(KIT / "src"), *found]
-    (site / "project.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 PROJECTS = {

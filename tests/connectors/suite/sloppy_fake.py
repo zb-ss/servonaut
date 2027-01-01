@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlsplit
 
 TOKEN = "made-up-token-0123456789"
@@ -185,8 +186,14 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = serve
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):  # without the name lookup, which takes half a minute on some Macs
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def serving():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Server(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     server.handle_error = lambda *args: None  # a connector that stopped waiting
     threading.Thread(target=server.serve_forever, daemon=True).start()
