@@ -1011,13 +1011,6 @@ _ALLOWLIST: List[AllowlistEntry] = [
                    "tf.write() is a tempfile filesystem write of the BW private key "
                    "— not a widget write. No user-visible UI surface involved."),
 
-    # server_actions.py — dashboard focus-help line writes the description of the
-    # focused action button from the _ACTION_HELP constant dict (hard-coded
-    # strings) plus a code-controlled "click to run" suffix. No server data.
-    AllowlistEntry("screens/server_actions.py", "on_descendant_focus", "update",
-                   "Writes the focused action's description from the _ACTION_HELP "
-                   "constant dict — hard-coded strings, no server-origin data."),
-
     # server_actions.py — live resource monitor. _set_live_text renders the
     # formatted CPU/RAM/load/disk/uptime panel: numeric metrics from /proc, free
     # and df with no hostnames or IPs.

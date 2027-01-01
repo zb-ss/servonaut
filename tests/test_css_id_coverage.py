@@ -314,6 +314,10 @@ ACCEPTABLE_UNSTYLED: frozenset[str] = frozenset(
         "bws_install_confirm",    # Reason: Button inside BwsInstallConfirmModal DialogActions
         # link_button.tcss: Button.link-button (LinkButton)
         "fleet_copy_row",
+        "fleet_copy_row_line",      # Reason: the same button on its own line
+        "chip_state_all",           # Reason: a filter chip; styled by its chip classes
+        "memory_prompt_accept",     # Reason: styled by MemoryPrompt's own DEFAULT_CSS
+        "memory_prompt_dismiss",    # Reason: ActionButton; styled by components/action_button.tcss
         "fleet_refresh",
         # components/action_button.tcss: ActionButton (shared action style)
         "btn-drift-diff",
@@ -1850,7 +1854,18 @@ def _collect_screen_ids() -> list[str]:
     for py_file in (*SCREENS_DIR.rglob("*.py"), *_widget_files()):
         text = py_file.read_text(encoding="utf-8")
         ids.update(id_pattern.findall(text))
+    if (SCREENS_DIR / "_server_page_actions.py").is_file():  # not in a test's own folder
+        ids.update(_ids_from_tables())
     return sorted(ids)
+
+
+def _ids_from_tables() -> set[str]:
+    """The ids two screens take from a list of their actions and blocks, not from an ``id="..."``."""
+    from servonaut.screens._fleet_actions import FLEET_ACTIONS
+    from servonaut.screens._server_page_actions import SERVER_ACTIONS, SERVER_BLOCKS
+
+    buttons = {button for action in (*FLEET_ACTIONS, *SERVER_ACTIONS) for button in action.buttons}
+    return buttons | {block.widget_id for block in SERVER_BLOCKS}
 
 
 def _css_text() -> str:

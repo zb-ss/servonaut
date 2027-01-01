@@ -35,7 +35,6 @@ from servonaut.services.ssh_host_keys import (
     identity_file_args,
     trusted_host_keys,
 )
-from servonaut.providers import descriptor_for
 from servonaut.providers.descriptors import project_of
 from servonaut.providers.rows import ssh_hints
 from servonaut.services.connection_service import hinted_login
@@ -46,7 +45,7 @@ from servonaut.utils.vault_demo import learn_key_choices, learn_vault_choices, l
 from servonaut.services.live_stats_service import LiveStatsError
 from servonaut.utils.live_stats_panel import format_live_stats
 from servonaut.utils.ssh_names import SSHRefusal
-from servonaut.utils.markup import literal, message_content, scrub
+from servonaut.utils.markup import literal, scrub
 from servonaut.i18n import tr, trc
 from servonaut.utils.memory_panel import render_memory_panel
 from servonaut.widgets.action_button import ActionButton, ActionRow, action_label
@@ -60,7 +59,35 @@ from servonaut.widgets.tick_boxes import TickBox
 from servonaut.widgets.workspace import WorkspaceControls, WorkspaceScreen
 from servonaut.screens._busy_work import BusyJob, BusyWork
 from servonaut.screens._button_keys import ButtonKeysMixin
-from servonaut.screens._fleet_filter import provider_label
+from servonaut.screens._server_page_actions import (
+    HIDDEN_WHEN_ABSENT,
+    POWER_NAMES,
+    Availability,
+    ServerState,
+    action_of_button,
+    available_actions,
+    can_edit_server,
+    can_override_local_key,
+    provider_card,
+    server_action,
+    server_bindings,
+    server_block,
+)
+from servonaut.screens._server_page_facts import (
+    Route,
+    account_fact,
+    connection_facts,
+    connection_route,
+    contract_hostname,
+    credential_fact,
+    credential_line,
+    fact_line,
+    heading_words,
+    identity_card,
+    identity_facts,
+    network_card,
+    state_stand_in,
+)
 from servonaut.screens._vault_bind import resolve_bw_ssh_key_path
 from servonaut.screens._vault_blocked import unopenable_sentence
 from servonaut.screens._vault_command_words import newer_on
@@ -101,7 +128,6 @@ from servonaut.screens._provider_accounts import (
 from servonaut.screens.power_confirm import confirm_power_action
 from servonaut.utils.instance_resolver import display_name
 
-#: Per-action one-line help shown in the detail pane on focus.
 # How many findings the count looks at, and the statuses that no longer count as open.
 _FINDINGS_COUNT_LIMIT = 100
 _FINDINGS_SHOWN_MAX = 99
@@ -125,46 +151,11 @@ _HOST_KEY_NOT_RECORDED: dict[str, str] = {
     ),
 }
 
-_LIVE_ALREADY_UPDATING = tr("Monitoring is already updating")
-
 # Seconds a failed one-off sample stays on the live card before it clears.
 _SAMPLE_ERROR_SECONDS = 6.0
 
-_ACTION_HELP: dict[str, str] = {
-    "btn_files": tr("Browse this computer and the server side by side, and copy files between them."),
-    "btn_console": tr("Run commands and follow logs on this server."),
-    "btn_ssh": tr("Open a full SSH session in a new terminal window."),
-    "btn_memory": tr("Build / view the AI-queryable fact cache, notes and agent findings for this server."),
-    "btn_findings": tr("Open this server's findings inbox: proactive monitoring findings and their triage."),
-    "btn_logs": tr("Follow a log file in Console ({command}).", command="tail -f"),
-    "btn_scan": tr("View keyword scan results collected from this server."),
-    "btn_db_creds": tr("Scan this server for DB credentials and store them in your secret vault."),
-    "btn_ai_analysis": tr("Analyze log text with AI (OpenAI, Anthropic, or Ollama)."),
-    "btn_ban_ip": tr("Ban or unban an offending IP address via WAF, security group, or NACL."),
-    "btn_manage_ssh_ref": tr("Choose, edit, or remove the Bitwarden SSH key for this server."),
-    "btn_use_vault_key": tr("Bind a verified native-vault SSH key to this server."),
-    "btn_local_key": tr("Set or inspect the local SSH key file mapped to this server."),
-    "btn_edit_server_details": tr("Edit this custom server's host, port, username, SSH key, or options."),
-    "btn_verify_ssh": tr("Run a local SSH probe and report the result."),
-    "btn_ovh_reinstall": tr("Reinstall this OVH server with a new OS image."),
-    "btn_ovh_resize": tr("Change the VPS model or Cloud flavor."),
-    "btn_ovh_snapshots": tr("Create, restore, or delete snapshots."),
-    "btn_hetzner_snapshot_create": tr("Create a billed snapshot of this server's disk."),
-    "btn_ovh_firewall": tr("Manage VPS firewall rules."),
-    "btn_back": tr("Return to the instance list."),
-    "btn_live": tr("Start or stop live CPU, memory and disk polling over SSH."),
-    "btn_live_refresh": tr("Take one CPU, memory, disk and uptime sample over SSH, without starting the poll."),
-    "btn_copy_id": tr("Copy this server's instance ID to the clipboard."),
-    "btn_copy_summary": tr("Copy the identity and connection details shown here."),
-    "btn_share_team": tr("Share this server with one of your teams."),
-}
-
 logger = logging.getLogger(__name__)
 
-
-def _tip(button_id: str) -> str:
-    """The tooltip that says what an action button does."""
-    return _ACTION_HELP[button_id]
 
 #: Display names of the credential sources a binding can name.
 _CREDENTIAL_SOURCE_LABELS: dict[str, str] = {
@@ -226,11 +217,6 @@ def _card_actions(*buttons: ActionButton) -> ActionRow:
     # A card row shortens its words, then drops its hints, before it wraps onto a
     # second line of buttons.
     return ActionRow(*buttons, classes="sa-card-actions", prefer_one_line=True)
-
-
-def _card(card_id: str, body: Static, *buttons: ActionButton) -> Vertical:
-    """An overview card: its facts, then the actions that act on them."""
-    return Vertical(body, _card_actions(*buttons), id=card_id, classes="sa-section")
 
 
 class VaultBindingScopeModal(ModalScreen[Optional[str]]):
@@ -1280,7 +1266,6 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
     1. Files - this computer and the server side by side
     2. Console - run commands on the server
     3. SSH Connect - Launch external SSH terminal
-    4. Files (same as 1)
     5. View Scan Results - Show keyword scan results
     6. Follow log - pick a log file to follow in Console
     7. AI Analysis - AI-powered log analysis
@@ -1291,48 +1276,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
     # The footer shows the four main keys and "? All keys"; Logs and Ban IP join
     # them on a wide terminal (see ``_sync_footer_keys``). Every other key works
     # but stays out of the footer.
-    BINDINGS = [
-        Binding("s", "action_3", "SSH", show=True),  # not-ui: product name
-        Binding("c", "action_2", tr("Console"), show=True),
-        Binding("b", "action_1", tr("Files"), show=True),
-        Binding("t", "action_4", tr("Files"), show=False),
-        Binding("1", "action_1", tr("Files"), show=False),
-        Binding("2", "action_2", tr("Console"), show=False),
-        Binding("3", "action_3", "SSH", show=False),  # not-ui: product name
-        Binding("4", "action_4", tr("Files"), show=False),
-        Binding("5", "action_5", tr("Keyword scan"), show=False),
-        Binding("6", "action_6", tr("Logs"), show=False),
-        Binding("7", "action_7", tr("AI analysis"), show=False),
-        Binding("8", "action_8", tr("Ban IP"), show=False),
-        Binding("a", "action_7", tr("AI analysis"), show=False),
-        Binding("k", "manage_ssh_ref", tr("Bitwarden key"), show=False),
-        Binding("e", "edit_custom_server", tr("Edit server"), show=False),
-        Binding("S", "share_with_team", tr("Share with team"), show=False),
-        Binding("m", "open_memory", tr("Memory"), show=False),
-        Binding("d", "scan_db_creds", tr("Scan DB"), show=False),
-        Binding("f", "open_findings", tr("Findings"), show=False),
-        Binding("l", "action_6", tr("Logs"), show=False),
-        Binding("w", "toggle_live", tr("Monitoring"), show=False),
-        Binding("W", "toggle_live", tr("Monitoring"), show=False),
-        Binding("R", "refresh_live", tr("Refresh stats"), show=False),
-        Binding("r", "manage_ssh_ref", tr("Bitwarden key"), show=False),
-        Binding("v", "verify_ssh", tr("Verify SSH"), show=False),
-        Binding("u", "use_vault_key", tr("Vault key"), show=False),
-        Binding("question_mark", "app.show_help", tr("All keys"), show=True),
-        Binding("9", "back", tr("Back"), show=False),
-        Binding("escape", "back", tr("Back"), show=False),
-        # Provider cards: the key does nothing on a server whose card is not shown.
-        Binding("z", "press_button('btn_ovh_resize')", tr("Resize"), show=False),
-        Binding("n", "press_button('btn_ovh_snapshots')", tr("Snapshots"), show=False),
-        Binding("F", "press_button('btn_ovh_firewall')", tr("Firewall"), show=False),
-        Binding("I", "press_button('btn_ovh_reinstall')", tr("Reinstall OS"), show=False),
-        Binding("g", "press_button('btn_power_start')", tr("Start"), show=False),
-        Binding("x", "press_button('btn_power_stop')", tr("Stop"), show=False),
-        Binding("X", "press_button('btn_power_reboot')", tr("Reboot"), show=False),
-        Binding("L", "press_button('btn_local_key')", tr("Local key"), show=False),
-        Binding("i", "press_button('btn_copy_id')", tr("Copy ID"), show=False),
-        Binding("y", "press_button('btn_copy_summary')", tr("Copy summary"), show=False),
-    ]
+    BINDINGS = server_bindings()
 
     DEFAULT_CSS = """
     ServerActionsScreen #btn_share_team {
@@ -1414,17 +1358,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         try:
             row = self.query_one("#card_identity ActionRow", ActionRow)
             existing = next(iter(self.query("#btn_share_team")), None)
-            if manageable:
+            available = self._availability(manageable_teams=bool(manageable))
+            if "share_with_team" in available:
                 if existing is None:
-                    await row.mount(
-                        ActionButton(
-                            tr("Share with team"),
-                            "S",
-                            short=tr("Share"),
-                            id="btn_share_team",
-                            tooltip=_tip("btn_share_team"),
-                        )
-                    )
+                    await row.mount(self._action_button("share_with_team", available))
             elif existing is not None:
                 await existing.remove()
             self._sync_compact_buttons()
@@ -1434,9 +1371,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if action == "press_button":
             return super().check_action(action, parameters)
-        if action == "edit_custom_server" and (
-            self._instance.get("is_custom") is not True or self._instance.get("is_shared") is True
-        ):
+        if action == "edit_custom_server" and not can_edit_server(self._instance):
             return False
         return super().check_action(action, parameters)
 
@@ -1452,41 +1387,9 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             if self._instance.get('public_ip'):
                 self.run_worker(self._fetch_rdns(), exclusive=False)
         # Provider extras & power controls live in their own card, never in the main toolbar.
-        if self._instance.get('is_ovh'):
-            self.query_one("#sa-overview").mount(
-                Vertical(
-                    Static("[bold]OVH[/bold]", classes="sa-card-title"),  # not-ui: product name
-                    _card_actions(
-                        ActionButton(tr("Resize / upgrade"), "z", short=tr("Resize"), id="btn_ovh_resize", tooltip=_tip("btn_ovh_resize")),
-                        ActionButton(tr("Snapshots"), "n", id="btn_ovh_snapshots", tooltip=_tip("btn_ovh_snapshots")),
-                        ActionButton(tr("Firewall"), "F", id="btn_ovh_firewall", tooltip=_tip("btn_ovh_firewall")),
-                        ActionButton(tr("Reinstall OS"), "I", id="btn_ovh_reinstall", role="error", tooltip=_tip("btn_ovh_reinstall")),
-                    ),
-                    id="sa-provider",
-                    classes="sa-section",
-                ),
-            )
-        elif (
-            power := self._power_adapter()
-        ) is not None and not power.is_terminated(self._instance.get("state")):
-            self.query_one("#sa-overview").mount(
-                Vertical(
-                    Static(power.card_title(), classes="sa-card-title"),
-                    _card_actions(
-                        *self._power_buttons(power),
-                        *([ActionButton(
-                            tr("Create snapshot"), id="btn_hetzner_snapshot_create",
-                            tooltip=_tip("btn_hetzner_snapshot_create"),
-                        )] if self._instance.get("is_hetzner") is True else []),
-                    ),
-                    id="sa-provider",
-                    classes="sa-section",
-                ),
-            )
-            self.call_after_refresh(self._sync_power_buttons)
-            self.call_after_refresh(self._maybe_sync_transitional_power_state)
-        # A team's shared server shows no instance ID; direct ssh_key rows ignore local key overrides.
-        if self._instance.get('is_shared') is True or not self._instance.get('id'):
+        server = self._server_state()
+        self._mount_provider_card(server)
+        if "copy_id" not in available_actions(server):
             self.query_one("#btn_copy_id").display = False
         self._sync_local_key_button()
         if self._can_share_with_team():
@@ -1500,6 +1403,84 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             self.run_worker(self._load_findings_count(), group="findings_count", exclusive=True)
         # Populate the cached-memory snapshot pane.
         self._render_memory_panel()
+
+    def _server_state(self, *, manageable_teams: bool = False) -> ServerState:
+        """What decides which actions this server has, as of now."""
+        real = connection_instance(self.app, self._instance)
+        return ServerState(
+            row=self._instance,
+            real=real,
+            power=power_adapter(self.app, real),
+            vault_unsupported=bool(platform_support.vault_unsupported()),
+            manageable_teams=manageable_teams,
+            monitoring=self._live_on,
+            sampling=self._sampling,
+        )
+
+    def _availability(self, *, manageable_teams: bool = False) -> dict[str, Availability]:
+        return available_actions(self._server_state(manageable_teams=manageable_teams))
+
+    def _action_button(
+        self, name: str, available: Mapping[str, Availability], power: Optional[PowerAdapter] = None,
+    ) -> ActionButton:
+        """The button of the action *name*, as the server has it now."""
+        spec = server_action(name)
+        state = available.get(name) or Availability(tooltip=spec.button_tooltip)
+        words, role = spec.label, spec.role
+        op = POWER_NAMES.get(name)
+        if op is not None and power is not None:
+            words, role = power.action_label(op), self._power_role(name, state.enabled)
+        return ActionButton(
+            words, spec.cap, short=spec.button_short or None, id=spec.buttons[0],
+            role=role, disabled=not state.enabled, tooltip=state.tooltip,
+        )
+
+    def _block_rows(self, name: str, available: Mapping[str, Availability]) -> list[list[ActionButton]]:
+        """The buttons of the block *name*, row by row; a row without any is left out."""
+        rows = (
+            [
+                self._action_button(action, available)
+                for action in row
+                if action in available or action in HIDDEN_WHEN_ABSENT
+            ]
+            for row in server_block(name).rows
+        )
+        return [row for row in rows if row]
+
+    def _card(self, name: str, body: Static, available: Mapping[str, Availability]) -> Vertical:
+        """An overview card: its facts, then the actions that act on them."""
+        rows = [_card_actions(*row) for row in self._block_rows(name, available)]
+        return Vertical(body, *rows, id=server_block(name).widget_id, classes="sa-section")
+
+    def _toolbar(self, available: Mapping[str, Availability]) -> ActionRow:
+        """The primary actions, always one row, with the way back set apart."""
+        first, *others = self._block_rows("toolbar", available)[0]
+        return ActionRow(
+            first, Static("", classes="sa-toolbar-spacer"), *others,
+            id=server_block("toolbar").widget_id, prefer_one_line=True,
+        )
+
+    def _mount_provider_card(self, server: ServerState) -> None:
+        """Add the provider's own card, for a server that has one."""
+        kind = provider_card(server)
+        if kind is None:
+            return
+        block = server_block("provider")
+        available = available_actions(server)
+        buttons = [
+            self._action_button(name, available, server.power)
+            for name in block.rows[0] if name in available
+        ]
+        title = "[bold]OVH[/bold]" if kind == "ovh" else server.power.card_title()  # not-ui: product name
+        self.query_one("#sa-overview").mount(Vertical(
+            Static(title, classes="sa-card-title"),
+            _card_actions(*buttons),
+            id=block.widget_id,
+            classes="sa-section",
+        ))
+        if kind == "power":
+            self.call_after_refresh(self._sync_power_buttons)
+            self.call_after_refresh(self._maybe_sync_transitional_power_state)
 
     def refresh_after_demo_toggle(self) -> None:
         """Redraw the identity and memory panes for the new demo-mode state."""
@@ -1548,102 +1529,43 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             with _ActionsBody(id="sa-body", classes="workspace-content"):
                 heading, identity, connection = self._server_info_sections()
                 self._server_info_text = Content("\n\n").join((heading, identity, connection))
+                available = self._availability()
                 # One row of context: name, state, provider and facts, route
                 yield VerticalScroll(
                     Static(heading, id="server_context", classes="screen-title"),
                     id="sa-context",
                 )
-                # Toolbar: the primary actions, always one row
-                yield ActionRow(
-                    ActionButton(tr("← Fleet"), "esc", short=tr("← Fleet"), id="btn_back", tooltip=_tip("btn_back")),
-                    Static("", classes="sa-toolbar-spacer"),
-                    ActionButton(tr("Files"), "b", id="btn_files", tooltip=_tip("btn_files")),
-                    ActionButton(tr("Console"), "c", id="btn_console", tooltip=_tip("btn_console")),
-                    ActionButton(tr("SSH connect"), "s", id="btn_ssh", role="primary", tooltip=_tip("btn_ssh")),
-                    id="action_buttons",
-                    prefer_one_line=True,
-                )
+                yield self._toolbar(available)
                 # Main detail workspace
-                yield Vertical(
-                    VerticalScroll(
-                        Horizontal(
-                            Vertical(
-                                Static(identity, id="server_identity"),
-                                _card_actions(
-                                    ActionButton(tr("Copy instance ID"), "i", short=tr("Copy ID"), id="btn_copy_id", tooltip=_tip("btn_copy_id")),
-                                    ActionButton(tr("Copy summary"), "y", short=tr("Summary"), id="btn_copy_summary", tooltip=_tip("btn_copy_summary")),
-                                ),
-                                *(
-                                    (
-                                        _card_actions(
-                                            ActionButton(
-                                                tr("Edit server…"),
-                                                "e",
-                                                short=tr("Edit"),
-                                                id="btn_edit_server_details",
-                                                tooltip=_tip("btn_edit_server_details"),
-                                            ),
-                                        ),
-                                    )
-                                    if self._instance.get("is_custom") is True
-                                    and self._instance.get("is_shared") is not True
-                                    else ()
-                                ),
-                                id="card_identity",
-                                classes="sa-section",
-                            ),
-                            Vertical(
-                                Static(connection, id="server_info"),
-                                _card_actions(
-                                    *(
-                                        [] if platform_support.vault_unsupported() else
-                                        [ActionButton(tr("Use vault key"), "u", short=tr("Vault key"), id="btn_use_vault_key", tooltip=_tip("btn_use_vault_key"))]
-                                    ),
-                                    ActionButton(tr("Bitwarden key"), "r", short=tr("BW key"), id="btn_manage_ssh_ref", tooltip=_tip("btn_manage_ssh_ref")),
-                                ),
-                                _card_actions(
-                                    ActionButton(tr("Local key…"), "L", short=trc("short button label", "Local"), id="btn_local_key", tooltip=_tip("btn_local_key")),
-                                    ActionButton(tr("Verify SSH"), "v", short=tr("Verify"), id="btn_verify_ssh", tooltip=_tip("btn_verify_ssh")),
-                                ),
-                                id="card_network",
-                                classes="sa-section",
-                            ),
-                            id="sa-facts",
-                        ),
-                        Horizontal(
-                            _card(
-                                "card_live",
-                                Static(self._live_stats_idle_text(), id="live_stats"),
-                                ActionButton(tr("Start monitoring"), "w", id="btn_live", tooltip=_tip("btn_live")),
-                                ActionButton(tr("Refresh"), id="btn_live_refresh", tooltip=_tip("btn_live_refresh")),
-                            ),
-                            _card(
-                                "card_memory",
-                                Static(tr("[bold]Memory[/bold]\n\n[dim]Loading cached facts…[/dim]"), id="memory_panel"),
-                                ActionButton(tr("Open memory"), "m", short=tr("Memory"), id="btn_memory", tooltip=_tip("btn_memory")),
-                                ActionButton(tr("Findings"), "f", id="btn_findings", tooltip=_tip("btn_findings")),
-                            ),
-                            id="sa-monitoring",
-                        ),
-                        Vertical(
-                            Static(tr("[bold]Diagnostics & security[/bold]"), classes="sa-card-title"),
-                            _card_actions(
-                                ActionButton(tr("Follow log"), "l", short=tr("Logs"), id="btn_logs", tooltip=_tip("btn_logs")),
-                                ActionButton(tr("AI log analysis"), "7", short=tr("AI analysis"), id="btn_ai_analysis", tooltip=_tip("btn_ai_analysis")),
-                                ActionButton(tr("Keyword scan"), "5", short=tr("Scan"), id="btn_scan", tooltip=_tip("btn_scan")),
-                                ActionButton(tr("Scan DB"), "d", id="btn_db_creds", tooltip=_tip("btn_db_creds")),
-                                ActionButton(tr("Ban IP…"), "8", id="btn_ban_ip", role="error", tooltip=_tip("btn_ban_ip")),
-                            ),
-                            id="sa-diagnostics",
-                            classes="sa-section",
-                        ),
-                        id="sa-overview",
-                    ),
-                    # Pinned to the pane's bottom; hidden while nothing runs.
-                    BusyIndicator(id="sa_busy"),
-                    id="sa-detail",
-                )
+                yield self._detail_pane(identity, connection, available)
         yield Footer()
+
+    def _detail_pane(
+        self, identity: Content, connection: Content, available: Mapping[str, Availability],
+    ) -> Vertical:
+        """The cards under the toolbar."""
+        facts = Horizontal(
+            self._card("identity", Static(identity, id="server_identity"), available),
+            self._card("connection", Static(connection, id="server_info"), available),
+            id="sa-facts",
+        )
+        monitoring = Horizontal(
+            self._card("live", Static(self._live_stats_idle_text(), id="live_stats"), available),
+            self._card(
+                "memory",
+                Static(tr("[bold]Memory[/bold]\n\n[dim]Loading cached facts…[/dim]"), id="memory_panel"),
+                available,
+            ),
+            id="sa-monitoring",
+        )
+        title = Static(tr("[bold]Diagnostics & security[/bold]"), classes="sa-card-title")
+        diagnostics = self._card("diagnostics", title, available)
+        return Vertical(
+            VerticalScroll(facts, monitoring, diagnostics, id="sa-overview"),
+            # Pinned to the pane's bottom; hidden while nothing runs.
+            BusyIndicator(id="sa_busy"),
+            id="sa-detail",
+        )
 
     def _build_server_info(self) -> Content:
         """The complete overview, also useful to non-layout consumers."""
@@ -1652,141 +1574,49 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
     def _server_info_sections(self, short: bool = False) -> tuple[Content, Content, Content]:
         """Build the header and the two card texts from displayed records.
 
-        With *short*, each card keeps its two most useful facts and no blank
-        row after its title, so every card fits a short terminal.
+        With *short*, each card keeps its most useful facts and no blank row
+        after its title, so every card fits a short terminal.
 
-        Resolve connection rules against the real record, but render only the
-        displayed row and redacted connection details. Every value comes from
-        a provider or the user's server list, so each is shown literally: a
-        name like ``web-[b]1`` shows as typed.
+        Connection rules are resolved against the real record, but only the
+        displayed row and redacted connection details are rendered.
         """
-        def field(key: str, default: str) -> str:
-            return str(self._instance.get(key) or default)
+        row = self._instance
+        hostname = contract_hostname(row)
+        identity = identity_facts(row)
+        route = connection_route(self.app, row, hostname)
+        network = connection_facts(
+            row, route=route, credential=self._credential_label(),
+            hostname=hostname, reverse_dns=self._display_reverse_dns(),
+        )
+        return (
+            self._server_heading(route),
+            identity_card(identity, short=short),
+            network_card(network, short=short),
+        )
 
-        def line(label: str, value: str | Content) -> Content:
-            shown = literal(value) if isinstance(value, str) else value
-            return Content.assemble(Content.styled(f"{label}:", "dim"), " ", shown)
-
-        name = display_name(self._instance) or tr("Unnamed")
-        public_ip = field("public_ip", tr("N/A"))
-        identity: list[Content] = []
-        network: list[Content] = []
-        state: Content = self._colorize_state(self._instance.get("state", "unknown"))
-        provider = field("provider", "AWS" if is_aws_row(self._instance) else tr("Unknown"))
-        contract = is_contract_row(self._instance)
-        hostname = ""
-        if contract:
-            provider = descriptor_for(self._instance).title
-            hostname = ssh_hints(self._instance).hostname or ""
-        facts: list[str] = []
-        if self._instance.get("is_shared") is True:
-            team = field("team_name", "")
-            provider = provider_label(self._instance)
-            state = Content.styled(tr("N/A (shared by the team)"), "dim")
-            # The provider label ("Team <name>") usually names the team already.
-            facts = [team] if team and team not in provider else []
-            identity.append(line(tr("Team"), field("team_name", "-")))
-            network.extend([
-                line(tr("Host"), public_ip),
-                line(tr("Port"), field("port", "22")),
-                line(tr("Team login"), field("login_user", "-")),
-            ])
-        elif self._instance.get("is_ovh"):
-            provider = "OVH"
-            provider_type = self._instance.get("provider_type")
-            kind = str(provider_type).upper() if provider_type else tr("UNKNOWN")
-            facts = [f"{kind} {field('type', '-')}", field("region", "-")]
-            identity.extend([
-                line(tr("ID"), field("id", tr("unknown"))),
-                line(tr("Type"), f"{kind} — {field('type', '-')}"),
-                line(tr("Region"), field("region", "-")),
-                line(tr("OS"), field("os", "-")),
-                line(tr("RAM"), tr("{size} GB", size=field("ram_gb", "-"))),
-            ])
-            network.append(line(tr("Public IP"), public_ip))
-            reverse_dns = self._display_reverse_dns()
-            if reverse_dns:
-                network.append(line(tr("Reverse DNS"), reverse_dns))
-            network.append(line(tr("Private IP"), field("private_ip", tr("N/A"))))
-        elif self._instance.get("is_custom"):
-            provider = field("provider", trc("server kind", "custom"))
-            state = Content.styled(tr("N/A (custom server)"), "dim")
-            facts = [field("group", "-")]
-            identity.extend([
-                line(tr("ID"), field("id", tr("unknown"))),
-                line(tr("Provider"), provider),
-                line(tr("Group"), field("group", "-")),
-            ])
-            network.extend([
-                line(tr("Host"), public_ip),
-                line(tr("Port"), field("port", "22")),
-                line(tr("Username"), field("username", "root")),
-            ])
-        else:
-            facts = [field("type", "-"), field("region", tr("unknown"))]
-            project = project_of(self._instance)
-            identity.extend([
-                line(tr("Instance ID"), field("id", tr("unknown"))),
-                *([line(tr("Project"), project)] if project else []),
-                line(tr("Type"), field("type", "-")),
-                line(tr("Region"), field("region", tr("unknown"))),
-            ])
-            network.extend([
-                line(tr("Public IP"), public_ip),
-                line(tr("Private IP"), field("private_ip", tr("N/A"))),
-            ])
-            if hostname:
-                network.append(line(tr("Hostname"), hostname))
-
-        path = Content.styled(tr("Direct connection"), "dim")
-        path_is_bastion = False
-        target = public_ip
-        if not any(self._instance.get(key) for key in ("is_shared", "is_custom", "is_ovh")):
-            profile = self.app.connection_service.resolve_profile(connection_instance(self.app, self._instance))
-            if profile and profile.bastion_host:
-                bastion = str(profile.bastion_host)
-                if self.app.demo_mode and self.app.redaction_service:
-                    bastion = self.app.redaction_service.redact_host(bastion)
-                path = message_content(tr("[dim]via[/dim] {bastion}", bastion="${bastion}"), bastion=bastion)
-                path_is_bastion = True
-                target = field("private_ip", tr("N/A"))
-        if hostname:
-            # A server without an address is reached by its host name.
-            target = self.app.connection_service.get_target_host(
-                self._instance,
-                self.app.connection_service.resolve_profile(
-                    connection_instance(self.app, self._instance)
-                ),
-            )
-        if short:
-            network = [
-                Content.assemble(line(tr("Target"), target), Content.styled(" · ", "dim"), path),
-                self._credential_source_line(),
-            ]
-        else:
-            network.extend([
-                Content(""), path, line(tr("Target"), target),
-                self._credential_source_line(),
-            ])
-        if short:
-            identity = identity[:2]
-
-        route = Content.assemble(
-            Content.styled(" · ", "dim"), path,
-        ) if path_is_bastion else Content("")
+    def _server_heading(self, route: Route) -> Content:
+        """Name, state, provider and facts, route; the account on its own line."""
+        row = self._instance
+        name = display_name(row) or tr("Unnamed")
+        stand_in = state_stand_in(row)
+        state = (
+            self._colorize_state(row.get("state", "unknown"))
+            if stand_in is None else Content.styled(stand_in, "dim")
+        )
+        provider, facts = heading_words(row)
+        bastion = (
+            Content.assemble(Content.styled(" · ", "dim"), route.path)
+            if route.via_bastion else Content("")
+        )
         heading = [Content.assemble(
             literal(name, "bold"), "  ", Content.styled("● ", "dim"), state,
             Content.styled(" · ", "dim"), literal(" · ".join([provider, *facts]), "dim"),
-            route, self._shared_with_suffix(),
+            bastion, self._shared_with_suffix(),
         )]
-        if self._instance.get("account_qualified"):
-            heading.append(line(tr("Account"), field("account", "-")))
-        gap = "\n" if short else "\n\n"
-        return (
-            Content("\n").join(heading),
-            Content.assemble(Content.styled(tr("Identity"), "bold"), gap, Content("\n").join(identity)),
-            Content.assemble(Content.styled(tr("Network · SSH"), "bold"), gap, Content("\n").join(network)),
-        )
+        account = account_fact(row)
+        if account is not None:
+            heading.append(fact_line(account))
+        return Content("\n").join(heading)
 
     def _shared_with_suffix(self) -> Content:
         """`` · shared with …`` naming the teams that also share this own server.
@@ -1820,6 +1650,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
     def _credential_source_line(self) -> Content:
         """Describe the configured SSH credential without exposing its reference."""
+        return credential_line(credential_fact(self._credential_label()))
+
+    def _credential_label(self) -> str:
+        """The configured credential in words."""
         label = credential_source_label(self._binding_source()) or tr("Automatic resolution")
         if self._binding_source() == _VAULT_SOURCE:
             scope = (
@@ -1832,7 +1666,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             if isinstance(binding, Mapping) and binding.get("source") == _VAULT_SOURCE:
                 scope = scrub_for_display(self.app, _team_key_label(row))
                 label = tr("{credential}; {scope} (Servonaut Vault)", credential=label, scope=scope)
-        return Content.assemble(Content.styled(tr("SSH credential:"), "dim"), " ", literal(label))
+        return label
 
     def _binding_source(self) -> Optional[str]:
         """The credential source this screen bound or looked up, else the row's (team servers)."""
@@ -2039,28 +1873,10 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         # The real record: demo mode renames the providers it does not know.
         return power_adapter(self.app, connection_instance(self.app, self._instance))
 
-    def _power_buttons(self, adapter: PowerAdapter) -> list[ActionButton]:
-        """One button per action the provider offers."""
-        states = adapter.button_states(self._instance.get("state"))
-        buttons = []
-        for op, key in (("start", "g"), ("stop", "x"), ("reboot", "X")):
-            if op not in states:
-                continue
-            allowed, tip = states[op]
-            buttons.append(ActionButton(
-                adapter.action_label(op), key,
-                id=f"btn_power_{op}",
-                role=self._power_role(op, allowed),
-                disabled=not allowed,
-                tooltip=tip,
-            ))
-        return buttons
-
     @staticmethod
-    def _power_role(op: str, allowed: bool) -> str:
-        if op == "stop":
-            return "warning"
-        return "primary" if op == "start" and allowed else "default"
+    def _power_role(name: str, allowed: bool) -> str:
+        # Stop keeps its warning colour while it cannot be used; Start loses its highlight.
+        return server_action(name).role if allowed or name == "stop_server" else "default"
 
     def _sync_power_buttons(self) -> None:
         """Enable Start / Stop / Reboot for the current server state."""
@@ -2074,13 +1890,17 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             card = None
         if terminated or adapter is None:
             return
-        for op, (allowed, tip) in adapter.button_states(self._instance.get("state")).items():
-            selector = f"#btn_power_{op}"
+        available = self._availability()
+        for name in POWER_NAMES:
+            if name not in available:
+                continue
+            allowed, tip = available[name].enabled, available[name].tooltip
+            selector = f"#{server_action(name).buttons[0]}"
             try:
                 button = self.query_one(selector, ActionButton)
             except NoMatches:
                 continue
-            button.set_role(self._power_role(op, allowed))
+            button.set_role(self._power_role(name, allowed))
             button.tooltip = tip
             if self._busy.holds(selector):
                 self._busy.set_held_disabled(selector, not allowed)
@@ -2090,10 +1910,8 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
     def _can_override_local_key(self) -> bool:
         """Whether Local key… per-instance overrides can take effect for this server."""
-        if self._instance.get("is_shared") is True:
-            return False
-        real = connection_instance(self.app, self._instance) or self._instance
-        return not str(real.get("ssh_key") or "").strip()
+        real = connection_instance(self.app, self._instance)
+        return can_override_local_key(self._instance, real)
 
     def _sync_local_key_button(self) -> None:
         try:
@@ -2158,11 +1976,6 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
         for row in self.query(ActionRow):
             row.fit()
 
-    def _displayed_identity_lines(self) -> list[str]:
-        """The identity card as plain text, exactly as it is displayed."""
-        _, identity, _ = self._server_info_sections()
-        return identity.plain.splitlines()
-
     def _copy_to_clipboard(self, text: str, what: str) -> None:
         from servonaut.utils.platform_utils import copy_to_clipboard
 
@@ -2175,10 +1988,13 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
     def action_copy_instance_id(self) -> None:
         """Copy the instance ID as displayed (so demo mode stays redacted)."""
-        for line in self._displayed_identity_lines():
-            label, _, value = line.partition(":")
-            if label.strip() in (tr("Instance ID"), tr("ID")) and value.strip():
-                self._copy_to_clipboard(value.strip(), "instance_id")
+        for fact in identity_facts(self._instance):
+            if fact.id != "id":
+                continue
+            # The first line as drawn, as the card shows it.
+            value = next(iter(literal(str(fact.value)).plain.splitlines()), "").strip()
+            if value:
+                self._copy_to_clipboard(value, "instance_id")
                 return
         self.app.notify(tr("This server has no instance ID to copy."), severity="warning", markup=False)
 
@@ -2289,8 +2105,9 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             button = self.query_one("#btn_live_refresh", ActionButton)
         except NoMatches:
             return
-        button.disabled = self._sampling or self._live_on
-        button.tooltip = _LIVE_ALREADY_UPDATING if self._live_on else _tip("btn_live_refresh")
+        state = self._availability()["refresh_stats"]
+        button.disabled = not state.enabled
+        button.tooltip = state.tooltip
 
     def _stop_live_stats(self) -> None:
         """Stop the poller and reset the pane to its idle text."""
@@ -2382,77 +2199,58 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
             pass
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        """Handle button press events.
+        """Run the action the button stands for.
 
-        Args:
-            event: Button pressed event.
+        The method is called directly: a click must work also where
+        ``check_action`` would hold the key back.
         """
-        button_id = event.button.id
+        action = action_of_button(event.button.id)
+        if action is not None:
+            getattr(self, f"action_{action.method}")()
 
-        if button_id == "btn_files":
-            self.action_action_1()
-        elif button_id == "btn_console":
-            self.action_action_2()
-        elif button_id == "btn_ssh":
-            self.action_action_3()
-        elif button_id == "btn_scan":
-            self.action_action_5()
-        elif button_id == "btn_logs":
-            self.action_action_6()
-        elif button_id == "btn_ai_analysis":
-            self.action_action_7()
-        elif button_id == "btn_ban_ip":
-            self.action_action_8()
-        elif button_id == "btn_memory":
-            self.action_open_memory()
-        elif button_id == "btn_db_creds":
-            self.action_scan_db_creds()
-        elif button_id == "btn_findings":
-            self.action_open_findings()
-        elif (button_id or "").startswith("btn_ovh_") and self._refuse_if_unresolved():
+    def action_resize_server(self) -> None:
+        """Change the server's model or flavor."""
+        if self._refuse_if_unresolved():
             return
-        elif button_id == "btn_ovh_reinstall":
-            from servonaut.screens.ovh_reinstall import OVHReinstallScreen
-            self.app.push_screen(OVHReinstallScreen(self._instance))
-        elif button_id == "btn_ovh_resize":
-            from servonaut.screens.ovh_resize import OVHResizeScreen
-            self.app.push_screen(OVHResizeScreen(self._instance))
-        elif button_id == "btn_ovh_snapshots":
-            from servonaut.screens.ovh_snapshots import OVHSnapshotsScreen
-            self.app.push_screen(OVHSnapshotsScreen(self._instance))
-        elif button_id == "btn_hetzner_snapshot_create":
-            self._open_hetzner_snapshot()
-        elif button_id == "btn_ovh_firewall":
-            from servonaut.screens.ovh_firewall import OVHFirewallScreen
-            self.app.push_screen(OVHFirewallScreen(self._instance))
-        elif button_id == "btn_power_start":
-            self._trigger_power_action("start")
-        elif button_id == "btn_power_stop":
-            self._trigger_power_action("stop")
-        elif button_id == "btn_power_reboot":
-            self._trigger_power_action("reboot")
-        elif button_id == "btn_manage_ssh_ref":
-            self.action_manage_ssh_ref()
-        elif button_id == "btn_local_key":
-            self.action_local_key()
-        elif button_id == "btn_edit_server_details":
-            self.action_edit_custom_server()
-        elif button_id == "btn_use_vault_key":
-            self.action_use_vault_key()
-        elif button_id == "btn_verify_ssh":
-            self.action_verify_ssh()
-        elif button_id == "btn_live":
-            self.action_toggle_live()
-        elif button_id == "btn_live_refresh":
-            self.action_refresh_live()
-        elif button_id == "btn_copy_id":
-            self.action_copy_instance_id()
-        elif button_id == "btn_copy_summary":
-            self.action_copy_summary()
-        elif button_id == "btn_share_team":
-            self.action_share_with_team()
-        elif button_id == "btn_back":
-            self.action_back()
+        from servonaut.screens.ovh_resize import OVHResizeScreen
+        self.app.push_screen(OVHResizeScreen(self._instance))
+
+    def action_open_snapshots(self) -> None:
+        """Open the server's snapshots."""
+        if self._refuse_if_unresolved():
+            return
+        from servonaut.screens.ovh_snapshots import OVHSnapshotsScreen
+        self.app.push_screen(OVHSnapshotsScreen(self._instance))
+
+    def action_open_firewall(self) -> None:
+        """Open the server's firewall rules."""
+        if self._refuse_if_unresolved():
+            return
+        from servonaut.screens.ovh_firewall import OVHFirewallScreen
+        self.app.push_screen(OVHFirewallScreen(self._instance))
+
+    def action_reinstall_server(self) -> None:
+        """Reinstall the server's operating system."""
+        if self._refuse_if_unresolved():
+            return
+        from servonaut.screens.ovh_reinstall import OVHReinstallScreen
+        self.app.push_screen(OVHReinstallScreen(self._instance))
+
+    def action_create_snapshot(self) -> None:
+        """Create a snapshot of the server's disk."""
+        self._open_hetzner_snapshot()
+
+    def action_start_server(self) -> None:
+        """Start the server."""
+        self._trigger_power_action("start")
+
+    def action_stop_server(self) -> None:
+        """Stop the server."""
+        self._trigger_power_action("stop")
+
+    def action_reboot_server(self) -> None:
+        """Reboot the server."""
+        self._trigger_power_action("reboot")
 
     def _open_hetzner_snapshot(self) -> None:
         if self._instance.get("is_hetzner") is not True or self._instance.get("is_shared") is True:
@@ -3066,13 +2864,6 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
                     severity="error",
                 )
 
-    def action_action_4(self) -> None:
-        """Open Files (same as action 1; the old SCP key)."""
-        if not self._validate_instance_connection():
-            return
-        from servonaut.screens.server_tools import open_files
-        open_files(self.app, self._instance)
-
     def action_action_5(self) -> None:
         """View Scan Results."""
         if self._refuse_if_unresolved():
@@ -3129,7 +2920,7 @@ class ServerActionsScreen(ButtonKeysMixin, ServerAccountMixin, WorkspaceScreen):
 
     def action_edit_custom_server(self) -> None:
         """Open Custom servers directly on the edit form for this custom server."""
-        if self._instance.get("is_custom") is not True or self._instance.get("is_shared") is True:
+        if not can_edit_server(self._instance):
             return
         if self._refuse_if_unresolved():
             return

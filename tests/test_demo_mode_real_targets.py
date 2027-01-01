@@ -404,6 +404,29 @@ async def test_manager_redraw_keeps_the_cursor_on_the_same_server() -> None:
             assert screen._api_id(screen._selected_instance()) == rows[2]["id"]
 
 
+@pytest.mark.parametrize(("button_id", "screen_name"), [
+    ("btn_ovh_resize", "OVHResizeScreen"), ("btn_ovh_snapshots", "OVHSnapshotsScreen"),
+    ("btn_ovh_firewall", "OVHFirewallScreen"), ("btn_ovh_reinstall", "OVHReinstallScreen"),
+])
+@pytest.mark.parametrize("known", [True, False])
+def test_each_ovh_button_opens_its_screen_only_for_a_real_record(
+    button_id: str, screen_name: str, known: bool,
+) -> None:
+    from servonaut.screens.server_actions import ServerActionsScreen
+
+    app, shown = _demo_app(VPS)
+    if not known:
+        app._instances_pristine = []
+    app.has_real_record = lambda row: ServonautApp.has_real_record(app, row)
+    app.push_screen, app.notify = MagicMock(), MagicMock()
+    screen = ServerActionsScreen(shown)
+    with patch.object(ServerActionsScreen, "app", new_callable=PropertyMock, return_value=app):
+        screen.on_button_pressed(SimpleNamespace(button=SimpleNamespace(id=button_id)))
+    opened = [type(call.args[0]).__name__ for call in app.push_screen.call_args_list]
+    assert opened == ([screen_name] if known else [])
+    assert app.notify.called is not known
+
+
 def test_actions_on_a_row_with_no_real_record_are_refused() -> None:
     """An unknown stand-in is never sent to a provider, SSH or a store."""
     from servonaut.screens.server_actions import ServerActionsScreen
