@@ -395,6 +395,7 @@ def test_ctrl_c_during_the_install(cli, interrupts, monkeypatch, when):
     code, out, err = cli("update", _FAMILY, answers=["y"])
 
     assert code == 1 and text.STOPPING in out and text.STOPPED in err
+    assert out.rstrip().endswith("stopped") and "failed" not in out
     assert _record().version == "1.0.0"
 
 

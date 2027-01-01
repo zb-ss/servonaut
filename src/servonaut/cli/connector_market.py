@@ -221,8 +221,9 @@ def _run_install(
         _aside(lambda: done.append(market.install(
             offer, lambda _question, _offer: True, progress=progress, cancel=cancel,
         )))
-    except BaseException:
-        progress.end("failed")
+    except BaseException as exc:
+        stopped = isinstance(exc, MarketError) and exc.code == "cancelled"
+        progress.end("stopped" if stopped else "failed")
         raise
     progress.end()
 
