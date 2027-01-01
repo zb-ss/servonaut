@@ -17,6 +17,10 @@ _CARD_KEYS = (
     "tests/test_fleet_actions.py"
     "::test_the_empty_list_shows_its_keys_and_they_work_only_there"
 )
+_PAGE_KEYS = (
+    "tests/test_server_page_actions.py"
+    "::test_each_button_shows_its_key_and_the_key_presses_it"
+)
 _CUSTOM = "servonaut.screens.custom_servers:CustomServersScreen"
 _RENAME = "servonaut.screens.custom_servers:_CustomRenameConfirmModal"
 _PICKER = "servonaut.screens.log_picker:LogPickerModal"
@@ -36,17 +40,18 @@ ROWS = [
     KeyRow(_ADD, "add_server_hetzner", "h"),
     KeyRow(_ADD, "add_server_ovh", "o"),
     KeyRow(_ADD, "add_srv_connect_provider", "p"),
-    KeyRow(_ACTIONS, "btn_ovh_resize", "z"),
-    KeyRow(_ACTIONS, "btn_ovh_snapshots", "n"),
-    KeyRow(_ACTIONS, "btn_ovh_firewall", "F"),
-    KeyRow(_ACTIONS, "btn_ovh_reinstall", "I"),
+    # Built from the page's list of actions, so a Pilot test covers the caps.
+    KeyRow(_ACTIONS, "btn_ovh_resize", "z", covered_by=_PAGE_KEYS),
+    KeyRow(_ACTIONS, "btn_ovh_snapshots", "n", covered_by=_PAGE_KEYS),
+    KeyRow(_ACTIONS, "btn_ovh_firewall", "F", covered_by=_PAGE_KEYS),
+    KeyRow(_ACTIONS, "btn_ovh_reinstall", "I", covered_by=_PAGE_KEYS),
     # Built in a loop over the actions a provider offers, so a Pilot test covers the caps.
     KeyRow(_ACTIONS, "btn_power_start", "g", covered_by=_POWER_KEYS),
     KeyRow(_ACTIONS, "btn_power_stop", "x", covered_by=_POWER_KEYS),
     KeyRow(_ACTIONS, "btn_power_reboot", "X", covered_by=_POWER_KEYS),
-    KeyRow(_ACTIONS, "btn_local_key", "L"),
-    KeyRow(_ACTIONS, "btn_copy_id", "i"),
-    KeyRow(_ACTIONS, "btn_copy_summary", "y"),
+    KeyRow(_ACTIONS, "btn_local_key", "L", covered_by=_PAGE_KEYS),
+    KeyRow(_ACTIONS, "btn_copy_id", "i", covered_by=_PAGE_KEYS),
+    KeyRow(_ACTIONS, "btn_copy_summary", "y", covered_by=_PAGE_KEYS),
     KeyRow(f"{_SERVER}:OwnKeyUpdateModal", "own_key_update", "u"),
     KeyRow(f"{_SERVER}:ConfirmSshVerifyModal", "btn_ssh_verify_confirm", "y"),
     KeyRow(f"{_SERVER}:TeamTargetModal", "team_target_confirm", "ctrl+s"),

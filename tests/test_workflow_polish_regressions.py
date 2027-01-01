@@ -371,7 +371,7 @@ async def test_server_actions_mnemonic_bindings_and_mounted_no_key_jump(tmp_path
     assert by_key["s"] == "action_3"
     assert by_key["c"] == "action_2"
     assert by_key["b"] == "action_1"
-    assert by_key["t"] == "action_4"
+    assert by_key["t"] == "action_1"
     assert by_key["l"] == "action_6"
     assert by_key["w"] == "toggle_live"
     assert _WIDE_FOOTER_KEYS == ("l", "8")

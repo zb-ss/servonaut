@@ -10,6 +10,7 @@ screens/_ca_text.py
 screens/_cloud_columns.py
 screens/_cloudtrail_columns.py
 screens/_demo_resolve.py
+screens/_action_spec.py
 screens/_fleet_actions.py
 screens/_fleet_filter.py
 screens/_fleet_load.py
@@ -141,6 +142,8 @@ screens/secrets.py
 screens/secrets_clear_modal.py
 screens/secrets_list.py
 screens/secrets_setup.py
+screens/_server_page_actions.py
+screens/_server_page_facts.py
 screens/server_actions.py
 screens/server_picker.py
 screens/settings/accounts.py

@@ -164,12 +164,11 @@ class TestActionTooltips:
         assert "on_descendant_focus" not in vars(ServerActionsScreen)
 
     def test_every_described_action_button_carries_its_description_as_a_tooltip(self):
-        from servonaut.screens.server_actions import _ACTION_HELP, _tip
+        from servonaut.screens._server_page_actions import action_of_button
 
-        assert _tip("btn_files") == _ACTION_HELP["btn_files"]
-        assert "side by side" in _tip("btn_files")
+        assert "side by side" in action_of_button("btn_files").button_tooltip
         for removed in ("btn_browse", "btn_command", "btn_scp"):
-            assert removed not in _ACTION_HELP
+            assert action_of_button(removed) is None
 
 
 # ---------------------------------------------------------------------------
@@ -177,7 +176,7 @@ class TestActionTooltips:
 # ---------------------------------------------------------------------------
 
 class TestLaunchers:
-    @pytest.mark.parametrize("action", ["action_action_1", "action_action_4"])
+    @pytest.mark.parametrize("action", ["action_action_1"])
     def test_files_actions_open_files(self, action, monkeypatch):
         calls = []
         monkeypatch.setattr(
@@ -214,7 +213,7 @@ class TestLaunchers:
         screen.action_action_6()
         assert calls == [((fake_app, screen._instance), {"pick_log": True})]
 
-    @pytest.mark.parametrize("action", ["action_action_1", "action_action_2", "action_action_4", "action_action_6"])
+    @pytest.mark.parametrize("action", ["action_action_1", "action_action_2", "action_action_6"])
     def test_invalid_connection_blocks_every_launcher(self, action, monkeypatch):
         calls = []
         for name in ("open_files", "open_console"):

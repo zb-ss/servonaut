@@ -746,7 +746,7 @@ msgid_plural "Starting keyword scan across {count} servers..."
 msgstr[0] "Stichwort-Scan über {count} Server wird gestartet..."
 msgstr[1] "Stichwort-Scan über {count} Server wird gestartet..."
 
-#: app.py screens/main_menu.py screens/server_actions.py
+#: app.py screens/_server_page_facts.py screens/main_menu.py
 #: screens/settings/panels/updates.py
 msgid "unknown"
 msgstr "unbekannt"
@@ -862,7 +862,7 @@ msgstr "Sie sind {team} beigetreten."
 msgid "You are no longer in {team}."
 msgstr "Sie sind nicht mehr Mitglied von {team}."
 
-#: screens/_account_refresh.py screens/server_actions.py
+#: screens/_account_refresh.py screens/_server_page_facts.py
 #: screens/settings/panels/ip_ban.py widgets/account_picker.py
 #: widgets/fleet_fields.py widgets/sidebar.py
 msgid "Account"
@@ -1372,23 +1372,23 @@ msgstr[1] "Prüfung der Ausstellungskette: geprüfte Einträge: {checked}, {coun
 msgid "Name"
 msgstr "Name"
 
-#: screens/_cloud_columns.py screens/_vault_recovery_keys_part.py
-#: screens/aws_create.py screens/fleet_memory.py screens/hetzner_create.py
-#: screens/hetzner_dns.py screens/hetzner_firewalls.py
-#: screens/hetzner_images.py screens/hetzner_load_balancers.py
-#: screens/hetzner_networks.py screens/hetzner_ssh_keys.py
-#: screens/hetzner_storage_boxes.py screens/hetzner_volumes.py
-#: screens/ovh_billing.py screens/ovh_cloud_create.py screens/server_actions.py
-#: widgets/fleet_fields.py
+#: screens/_cloud_columns.py screens/_server_page_facts.py
+#: screens/_vault_recovery_keys_part.py screens/aws_create.py
+#: screens/fleet_memory.py screens/hetzner_create.py screens/hetzner_dns.py
+#: screens/hetzner_firewalls.py screens/hetzner_images.py
+#: screens/hetzner_load_balancers.py screens/hetzner_networks.py
+#: screens/hetzner_ssh_keys.py screens/hetzner_storage_boxes.py
+#: screens/hetzner_volumes.py screens/ovh_billing.py
+#: screens/ovh_cloud_create.py widgets/fleet_fields.py
 msgid "ID"
 msgstr "ID"
 
-#: screens/_cloud_columns.py screens/_ovh_columns.py screens/agent_activity.py
+#: screens/_cloud_columns.py screens/_ovh_columns.py
+#: screens/_server_page_facts.py screens/agent_activity.py
 #: screens/aws_create.py screens/bw_item_picker.py screens/hetzner_dns.py
 #: screens/hetzner_images.py screens/hetzner_load_balancer_dialogs.py
 #: screens/object_storage.py screens/ovh_billing.py screens/ovh_dns.py
-#: screens/ovh_ip_management.py screens/server_actions.py screens/vault.py
-#: widgets/fleet_fields.py
+#: screens/ovh_ip_management.py screens/vault.py widgets/fleet_fields.py
 msgid "Type"
 msgstr "Typ"
 
@@ -1400,15 +1400,15 @@ msgstr "Typ"
 msgid "State"
 msgstr "Status"
 
-#: screens/_cloud_columns.py screens/_ovh_columns.py screens/server_actions.py
-#: widgets/fleet_fields.py
+#: screens/_cloud_columns.py screens/_ovh_columns.py
+#: screens/_server_page_facts.py widgets/fleet_fields.py
 msgid "Public IP"
 msgstr "Öffentliche IP"
 
 #: screens/_cloud_columns.py screens/_cloudtrail_columns.py
-#: screens/_ovh_columns.py screens/aws_create.py screens/cloudtrail_browser.py
-#: screens/cloudwatch_browser.py screens/object_storage.py
-#: screens/ovh_cloud_create.py screens/ovh_storage.py screens/server_actions.py
+#: screens/_ovh_columns.py screens/_server_page_facts.py screens/aws_create.py
+#: screens/cloudtrail_browser.py screens/cloudwatch_browser.py
+#: screens/object_storage.py screens/ovh_cloud_create.py screens/ovh_storage.py
 #: screens/settings/panels/ip_ban.py screens/team_management.py
 #: widgets/fleet_fields.py
 msgid "Region"
@@ -1466,22 +1466,22 @@ msgstr "Cloud-Einstellungen"
 msgid "Teams"
 msgstr "Teams"
 
-#: screens/_fleet_actions.py screens/agent_activity.py
-#: screens/ai_conversations_screen.py screens/aws_manager.py
-#: screens/backup_restore.py screens/bw_vault_manager.py screens/ca.py
-#: screens/db_coverage_view.py screens/files.py screens/findings.py
-#: screens/fleet_memory.py screens/fleet_notes_dialog.py screens/hetzner_dns.py
-#: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
-#: screens/hetzner_images.py screens/hetzner_load_balancers.py
-#: screens/hetzner_manager.py screens/hetzner_networks.py
-#: screens/hetzner_placement_groups.py screens/hetzner_robot.py
-#: screens/hetzner_ssh_keys.py screens/hetzner_storage_boxes.py
-#: screens/hetzner_volumes.py screens/ip_ban.py screens/key_management.py
-#: screens/memory_drift.py screens/memory_sync_setup.py
-#: screens/object_storage.py screens/ovh_dns.py screens/ovh_manager.py
-#: screens/ovh_ssh_keys.py screens/ovh_storage.py screens/secrets.py
-#: screens/secrets_list.py screens/server_actions.py
-#: screens/snapshot_manager.py screens/vault.py widgets/chat_panel.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py
+#: screens/agent_activity.py screens/ai_conversations_screen.py
+#: screens/aws_manager.py screens/backup_restore.py screens/bw_vault_manager.py
+#: screens/ca.py screens/db_coverage_view.py screens/files.py
+#: screens/findings.py screens/fleet_memory.py screens/fleet_notes_dialog.py
+#: screens/hetzner_dns.py screens/hetzner_firewalls.py
+#: screens/hetzner_floating_ips.py screens/hetzner_images.py
+#: screens/hetzner_load_balancers.py screens/hetzner_manager.py
+#: screens/hetzner_networks.py screens/hetzner_placement_groups.py
+#: screens/hetzner_robot.py screens/hetzner_ssh_keys.py
+#: screens/hetzner_storage_boxes.py screens/hetzner_volumes.py
+#: screens/ip_ban.py screens/key_management.py screens/memory_drift.py
+#: screens/memory_sync_setup.py screens/object_storage.py screens/ovh_dns.py
+#: screens/ovh_manager.py screens/ovh_ssh_keys.py screens/ovh_storage.py
+#: screens/secrets.py screens/secrets_list.py screens/snapshot_manager.py
+#: screens/vault.py widgets/chat_panel.py
 msgid "Refresh"
 msgstr "Aktualisieren"
 
@@ -1503,10 +1503,11 @@ msgstr "Instanzen und Ergebnisse der Stichwort-Scans durchsuchen"
 msgid "Cycle the state filter: all, running, stopped, other"
 msgstr "Statusfilter wechseln: alle, läuft, gestoppt, sonstige"
 
-#: screens/_fleet_actions.py screens/ai_conversations_screen.py
-#: screens/custom_servers.py screens/fleet_memory.py screens/secrets.py
-#: screens/server_actions.py screens/settings/panels/appearance.py
-#: screens/settings/panels/ovh.py widgets/chat_panel.py widgets/fleet_fields.py
+#: screens/_fleet_actions.py screens/_server_page_facts.py
+#: screens/ai_conversations_screen.py screens/custom_servers.py
+#: screens/fleet_memory.py screens/secrets.py
+#: screens/settings/panels/appearance.py screens/settings/panels/ovh.py
+#: widgets/chat_panel.py widgets/fleet_fields.py
 msgid "Provider"
 msgstr "Anbieter"
 
@@ -1539,7 +1540,7 @@ msgstr "Aktionen"
 msgid "Open the selected server's actions"
 msgstr "Aktionen des ausgewählten Servers öffnen"
 
-#: screens/_fleet_actions.py screens/console.py screens/server_actions.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py screens/console.py
 #: screens/settings/panels/appearance.py
 msgid "SSH connect"
 msgstr "SSH verbinden"
@@ -1548,8 +1549,8 @@ msgstr "SSH verbinden"
 msgid "SSH into the selected server in a new terminal window"
 msgstr "Per SSH in einem neuen Terminalfenster mit dem ausgewählten Server verbinden"
 
-#: screens/_fleet_actions.py screens/console.py screens/help.py
-#: screens/server_actions.py screens/settings/panels/appearance.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py screens/console.py
+#: screens/help.py screens/settings/panels/appearance.py
 msgid "Files"
 msgstr "Dateien"
 
@@ -1557,8 +1558,8 @@ msgstr "Dateien"
 msgid "Open Files: this computer and the selected server side by side"
 msgstr "Dateien öffnen: dieser Computer und der ausgewählte Server nebeneinander"
 
-#: screens/_fleet_actions.py screens/console.py screens/help.py
-#: screens/server_actions.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py screens/console.py
+#: screens/help.py
 msgid "Console"
 msgstr "Konsole"
 
@@ -1566,11 +1567,11 @@ msgstr "Konsole"
 msgid "Run commands on the selected server"
 msgstr "Befehle auf dem ausgewählten Server ausführen"
 
-#: screens/_fleet_actions.py screens/console.py screens/server_actions.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py screens/console.py
 msgid "Follow log"
 msgstr "Live-Log"
 
-#: screens/_fleet_actions.py screens/server_actions.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py
 msgid "Logs"
 msgstr "Logs"
 
@@ -1586,7 +1587,8 @@ msgstr "KI"
 msgid "Analyse the selected server's logs with AI"
 msgstr "Logs des ausgewählten Servers mit KI analysieren"
 
-#: screens/_fleet_actions.py screens/fleet_memory.py screens/server_actions.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py
+#: screens/fleet_memory.py screens/server_actions.py
 #: screens/settings/registry.py
 msgid "Memory"
 msgstr "Memory"
@@ -1611,7 +1613,7 @@ msgstr "SSH-Verweis"
 msgid "Set the Bitwarden SSH key reference of the selected server"
 msgstr "Verweis auf den Bitwarden-SSH-Schlüssel des ausgewählten Servers festlegen"
 
-#: screens/_fleet_actions.py screens/server_actions.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py
 #: screens/team_management.py screens/vault_auto_bind.py
 msgid "Vault key"
 msgstr "Tresorschlüssel"
@@ -1633,7 +1635,8 @@ msgstr "Server hinzufügen"
 msgid "Add a custom server or launch a cloud instance"
 msgstr "Eigenen Server hinzufügen oder Cloud-Instanz erstellen"
 
-#: screens/_fleet_actions.py screens/server_actions.py
+#: screens/_fleet_actions.py screens/_server_page_actions.py
+#: screens/server_actions.py
 msgid "Verify"
 msgstr "Überprüfen"
 
@@ -1693,8 +1696,8 @@ msgctxt "custom server"
 msgid "Custom"
 msgstr "Eigene"
 
-#: screens/_fleet_filter.py screens/ca.py screens/memory_bulk_share.py
-#: screens/memory_share.py screens/server_actions.py widgets/fleet_fields.py
+#: screens/_fleet_filter.py screens/_server_page_facts.py screens/ca.py
+#: screens/memory_bulk_share.py screens/memory_share.py widgets/fleet_fields.py
 #: widgets/sidebar.py
 msgid "Team"
 msgstr "Team"
@@ -1702,12 +1705,13 @@ msgstr "Team"
 #: screens/_fleet_filter.py screens/_hetzner_dns_dialogs.py
 #: screens/_hetzner_floating_ip_dialogs.py screens/_hetzner_image_write.py
 #: screens/_hetzner_placement_display.py
-#: screens/_hetzner_storage_box_dialogs.py screens/hetzner_create.py
-#: screens/hetzner_dns.py screens/hetzner_floating_ips.py
-#: screens/hetzner_images.py screens/hetzner_load_balancer_dialogs.py
-#: screens/hetzner_network_dialogs.py screens/hetzner_storage_boxes.py
-#: screens/hetzner_volumes.py screens/ovh_firewall.py screens/ovh_snapshots.py
-#: screens/scan_results.py screens/server_actions.py screens/team_management.py
+#: screens/_hetzner_storage_box_dialogs.py screens/_server_page_facts.py
+#: screens/hetzner_create.py screens/hetzner_dns.py
+#: screens/hetzner_floating_ips.py screens/hetzner_images.py
+#: screens/hetzner_load_balancer_dialogs.py screens/hetzner_network_dialogs.py
+#: screens/hetzner_storage_boxes.py screens/hetzner_volumes.py
+#: screens/ovh_firewall.py screens/ovh_snapshots.py screens/scan_results.py
+#: screens/team_management.py
 msgid "Unknown"
 msgstr "Unbekannt"
 
@@ -2931,8 +2935,8 @@ msgstr "Benutzer-Labels ersetzen: {labels}"
 msgid "Replace user labels: (clear)"
 msgstr "Benutzer-Labels ersetzen: (leeren)"
 
-#: screens/_hetzner_image_write.py screens/ovh_snapshots.py
-#: screens/ovh_storage.py screens/server_actions.py
+#: screens/_hetzner_image_write.py screens/_server_page_actions.py
+#: screens/ovh_snapshots.py screens/ovh_storage.py
 msgid "Create snapshot"
 msgstr "Snapshot erstellen"
 
@@ -3280,8 +3284,8 @@ msgstr "Aufheben"
 msgid "Provision Storage Box"
 msgstr "Storage Box bereitstellen"
 
-#: screens/_hetzner_storage_box_dialogs.py screens/ovh_resize.py
-#: screens/server_actions.py
+#: screens/_hetzner_storage_box_dialogs.py screens/_server_page_actions.py
+#: screens/ovh_resize.py
 msgid "Resize"
 msgstr "Größe ändern"
 
@@ -3694,20 +3698,21 @@ msgstr "Diesen Server geordnet stoppen."
 msgid "Reboot this server."
 msgstr "Diesen Server neu starten."
 
-#: screens/_power_adapter.py screens/aws_manager.py screens/hetzner_manager.py
-#: screens/ovh_manager.py screens/power_confirm.py screens/server_actions.py
-#: screens/vault.py
+#: screens/_power_adapter.py screens/_server_page_actions.py
+#: screens/aws_manager.py screens/hetzner_manager.py screens/ovh_manager.py
+#: screens/power_confirm.py screens/vault.py
 msgid "Start"
 msgstr "Starten"
 
-#: screens/_power_adapter.py screens/aws_manager.py screens/console.py
-#: screens/ovh_manager.py screens/power_confirm.py screens/server_actions.py
-#: widgets/relay_indicator.py
+#: screens/_power_adapter.py screens/_server_page_actions.py
+#: screens/aws_manager.py screens/console.py screens/ovh_manager.py
+#: screens/power_confirm.py widgets/relay_indicator.py
 msgid "Stop"
 msgstr "Stoppen"
 
-#: screens/_power_adapter.py screens/aws_manager.py screens/hetzner_manager.py
-#: screens/ovh_manager.py screens/power_confirm.py screens/server_actions.py
+#: screens/_power_adapter.py screens/_server_page_actions.py
+#: screens/aws_manager.py screens/hetzner_manager.py screens/ovh_manager.py
+#: screens/power_confirm.py
 msgid "Reboot"
 msgstr "Neu starten"
 
@@ -3899,6 +3904,411 @@ msgstr "Ende"
 #: screens/_remediation_params.py
 msgid "requests per 5 min"
 msgstr "Anfragen pro 5 min"
+
+#: screens/_server_page_actions.py
+msgid "← Fleet"
+msgstr "← Flotte"
+
+#: screens/_server_page_actions.py screens/agent_activity.py
+#: screens/ai_analysis.py screens/ai_conversations_screen.py
+#: screens/aws_create.py screens/aws_manager.py screens/backup_restore.py
+#: screens/bug_report.py screens/bw_vault_manager.py screens/ca.py
+#: screens/cloudtrail_browser.py screens/cloudwatch_browser.py
+#: screens/connectors/details.py screens/connectors/page.py
+#: screens/connectors/progress.py screens/console.py screens/custom_servers.py
+#: screens/db_coverage_view.py screens/db_credential_scan.py
+#: screens/db_fleet_scan.py screens/db_scan_roots.py screens/files.py
+#: screens/findings.py screens/fleet_memory.py screens/help.py
+#: screens/hetzner_create.py screens/hetzner_disposable_cleanup.py
+#: screens/hetzner_dns.py screens/hetzner_firewalls.py
+#: screens/hetzner_floating_ips.py screens/hetzner_image_dialogs.py
+#: screens/hetzner_images.py screens/hetzner_load_balancers.py
+#: screens/hetzner_manager.py screens/hetzner_network_dialogs.py
+#: screens/hetzner_networks.py screens/hetzner_placement_groups.py
+#: screens/hetzner_robot.py screens/hetzner_setup.py
+#: screens/hetzner_ssh_keys.py screens/hetzner_storage_boxes.py
+#: screens/hetzner_volume_dialogs.py screens/hetzner_volumes.py
+#: screens/ip_ban.py screens/key_management.py screens/log_picker.py
+#: screens/login.py screens/memory.py screens/memory_authored.py
+#: screens/memory_drift.py screens/memory_export.py screens/memory_summary.py
+#: screens/memory_sync_setup.py screens/object_storage.py
+#: screens/ovh_billing.py screens/ovh_cloud_create.py screens/ovh_dns.py
+#: screens/ovh_firewall.py screens/ovh_ip_management.py screens/ovh_manager.py
+#: screens/ovh_reinstall.py screens/ovh_resize.py screens/ovh_setup.py
+#: screens/ovh_snapshots.py screens/ovh_ssh_keys.py screens/ovh_storage.py
+#: screens/scan_results.py screens/secrets.py screens/secrets_list.py
+#: screens/secrets_setup.py screens/settings/shell.py
+#: screens/snapshot_manager.py screens/team_management.py screens/vault.py
+#: screens/vault_auto_bind.py screens/vault_start_over.py
+#: screens/vault_upgrade.py widgets/relay_indicator.py
+msgid "Back"
+msgstr "Zurück"
+
+#: screens/_server_page_actions.py
+msgid "Return to the instance list."
+msgstr "Zur Instanzliste zurückkehren."
+
+#: screens/_server_page_actions.py
+msgid "Browse this computer and the server side by side, and copy files between them."
+msgstr "Diesen Computer und den Server nebeneinander durchsuchen und Dateien zwischen beiden kopieren."
+
+#: screens/_server_page_actions.py
+msgid "Run commands and follow logs on this server."
+msgstr "Befehle ausführen und Logs auf diesem Server verfolgen."
+
+#: screens/_server_page_actions.py
+msgid "Open a full SSH session in a new terminal window."
+msgstr "Eine vollständige SSH-Sitzung in einem neuen Terminalfenster öffnen."
+
+#: screens/_server_page_actions.py
+msgid "Copy instance ID"
+msgstr "Instanz-ID kopieren"
+
+#: screens/_server_page_actions.py
+msgid "Copy ID"
+msgstr "ID kopieren"
+
+#: screens/_server_page_actions.py
+msgid "Copy this server's instance ID to the clipboard."
+msgstr "Die Instanz-ID dieses Servers in die Zwischenablage kopieren."
+
+#: screens/_server_page_actions.py
+msgid "Copy summary"
+msgstr "Übersicht kopieren"
+
+#: screens/_server_page_actions.py screens/memory_summary.py
+msgid "Summary"
+msgstr "Zusammenfassung"
+
+#: screens/_server_page_actions.py
+msgid "Copy the identity and connection details shown here."
+msgstr "Die hier angezeigten Identitäts- und Verbindungsdaten kopieren."
+
+#: screens/_server_page_actions.py
+msgid "Edit server…"
+msgstr "Server bearbeiten…"
+
+#: screens/_server_page_actions.py
+msgid "Edit server"
+msgstr "Server bearbeiten"
+
+#: screens/_server_page_actions.py screens/custom_servers.py
+#: screens/log_picker.py screens/ovh_dns.py screens/settings/accounts.py
+#: screens/settings/aws_accounts.py screens/settings/connector_accounts.py
+#: screens/settings/gcp_accounts.py screens/settings/panels/bw_ssh.py
+#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
+#: screens/text_editor_modal.py
+msgid "Edit"
+msgstr "Bearbeiten"
+
+#: screens/_server_page_actions.py
+msgid "Edit this custom server's host, port, username, SSH key, or options."
+msgstr "Host, Port, Benutzername, SSH-Schlüssel oder Optionen dieses eigenen Servers bearbeiten."
+
+#: screens/_server_page_actions.py screens/custom_servers.py
+msgid "Share with team"
+msgstr "Für Team freigeben"
+
+#: screens/_server_page_actions.py screens/fleet_memory.py
+#: screens/memory_share.py screens/team_management.py
+#: screens/team_share_confirm.py
+msgid "Share"
+msgstr "Freigeben"
+
+#: screens/_server_page_actions.py
+msgid "Share this server with one of your teams."
+msgstr "Diesen Server für eines Ihrer Teams freigeben."
+
+#: screens/_server_page_actions.py
+msgid "Use vault key"
+msgstr "Tresorschlüssel verwenden"
+
+#: screens/_server_page_actions.py
+msgid "Bind a verified native-vault SSH key to this server."
+msgstr "Diesem Server einen überprüften SSH-Schlüssel aus dem Servonaut-Tresor zuordnen."
+
+#: screens/_server_page_actions.py
+msgid "Bitwarden key"
+msgstr "Bitwarden-Schlüssel"
+
+#: screens/_server_page_actions.py
+msgid "BW key"
+msgstr "Bitwarden"
+
+#: screens/_server_page_actions.py
+msgid "Choose, edit, or remove the Bitwarden SSH key for this server."
+msgstr "Den Bitwarden-SSH-Schlüssel für diesen Server auswählen, bearbeiten oder entfernen."
+
+#: screens/_server_page_actions.py
+msgid "Local key…"
+msgstr "Lokaler Schlüssel…"
+
+#: screens/_server_page_actions.py
+msgid "Local key"
+msgstr "Lokaler Schlüssel"
+
+#: screens/_server_page_actions.py
+msgctxt "short button label"
+msgid "Local"
+msgstr "Lokal"
+
+#: screens/_server_page_actions.py
+msgid "Set or inspect the local SSH key file mapped to this server."
+msgstr "Die diesem Server zugeordnete lokale SSH-Schlüsseldatei festlegen oder ansehen."
+
+#: screens/_server_page_actions.py
+msgid "Verify SSH"
+msgstr "SSH überprüfen"
+
+#: screens/_server_page_actions.py
+msgid "Run a local SSH probe and report the result."
+msgstr "Eine lokale SSH-Prüfung ausführen und das Ergebnis melden."
+
+#: screens/_server_page_actions.py screens/server_actions.py
+msgid "Start monitoring"
+msgstr "Überwachung starten"
+
+#: screens/_server_page_actions.py
+msgid "Monitoring"
+msgstr "Überwachung"
+
+#: screens/_server_page_actions.py
+msgid "Start or stop live CPU, memory and disk polling over SSH."
+msgstr "Laufende Abfrage von CPU, RAM und Datenträger per SSH starten oder stoppen."
+
+#: screens/_server_page_actions.py
+msgid "Refresh stats"
+msgstr "Werte aktualisieren"
+
+#: screens/_server_page_actions.py
+msgid "Take one CPU, memory, disk and uptime sample over SSH, without starting the poll."
+msgstr "Einmal CPU, RAM, Datenträger und Laufzeit per SSH abfragen, ohne die laufende Abfrage zu starten."
+
+#: screens/_server_page_actions.py screens/fleet_memory.py
+#: screens/memory_drift.py
+msgid "Open memory"
+msgstr "Memory öffnen"
+
+#: screens/_server_page_actions.py
+msgid "Build / view the AI-queryable fact cache, notes and agent findings for this server."
+msgstr "Den von der KI abfragbaren Fakten-Cache, Notizen und Agenten-Erkenntnisse für diesen Server erstellen / ansehen."
+
+#: screens/_server_page_actions.py screens/findings.py
+#: screens/server_actions.py widgets/sidebar.py
+msgid "Findings"
+msgstr "Befunde"
+
+#: screens/_server_page_actions.py
+msgid "Open this server's findings inbox: proactive monitoring findings and their triage."
+msgstr "Den Befund-Eingang dieses Servers öffnen: Befunde der proaktiven Überwachung und deren Sichtung."
+
+#: screens/_server_page_actions.py
+#, python-brace-format
+msgid "Follow a log file in Console ({command})."
+msgstr "Eine Log-Datei in der Konsole verfolgen ({command})."
+
+#: screens/_server_page_actions.py screens/ai_analysis.py
+msgid "AI log analysis"
+msgstr "KI-Log-Analyse"
+
+#: screens/_server_page_actions.py
+msgid "AI analysis"
+msgstr "KI-Analyse"
+
+#: screens/_server_page_actions.py
+msgid "Analyze log text with AI (OpenAI, Anthropic, or Ollama)."
+msgstr "Log-Text mit KI analysieren (OpenAI, Anthropic oder Ollama)."
+
+#: screens/_server_page_actions.py screens/scan_results.py
+msgid "Keyword scan"
+msgstr "Stichwort-Scan"
+
+#: screens/_server_page_actions.py screens/settings/panels/scan.py
+#: screens/settings/registry.py
+msgid "Scan"
+msgstr "Scannen"
+
+#: screens/_server_page_actions.py
+msgid "View keyword scan results collected from this server."
+msgstr "Von diesem Server gesammelte Ergebnisse der Stichwort-Scans ansehen."
+
+#: screens/_server_page_actions.py
+msgid "Scan DB"
+msgstr "DB scannen"
+
+#: screens/_server_page_actions.py
+msgid "Scan this server for DB credentials and store them in your secret vault."
+msgstr "Diesen Server nach DB-Zugangsdaten scannen und sie in Ihrem Geheimnis-Tresor speichern."
+
+#: screens/_server_page_actions.py screens/settings/panels/appearance.py
+msgid "Ban IP…"
+msgstr "IP sperren…"
+
+#: screens/_server_page_actions.py screens/cloudwatch_browser.py
+#: screens/ip_ban.py
+msgid "Ban IP"
+msgstr "IP sperren"
+
+#: screens/_server_page_actions.py
+msgid "Ban or unban an offending IP address via WAF, security group, or NACL."
+msgstr "Eine angreifende IP-Adresse über WAF, Sicherheitsgruppe oder NACL sperren oder entsperren."
+
+#: screens/_server_page_actions.py
+msgid "Create a billed snapshot of this server's disk."
+msgstr "Einen kostenpflichtigen Snapshot des Datenträgers dieses Servers erstellen."
+
+#: screens/_server_page_actions.py
+msgid "Resize / upgrade"
+msgstr "Größe ändern / Upgrade"
+
+#: screens/_server_page_actions.py
+msgid "Change the VPS model or Cloud flavor."
+msgstr "VPS-Modell oder Cloud-Flavor ändern."
+
+#: screens/_server_page_actions.py screens/hetzner_storage_boxes.py
+#: screens/ovh_snapshots.py
+msgid "Snapshots"
+msgstr "Snapshots"
+
+#: screens/_server_page_actions.py
+msgid "Create, restore, or delete snapshots."
+msgstr "Snapshots erstellen, wiederherstellen oder löschen."
+
+#: screens/_server_page_actions.py screens/ovh_firewall.py
+msgid "Firewall"
+msgstr "Firewall"
+
+#: screens/_server_page_actions.py
+msgid "Manage VPS firewall rules."
+msgstr "VPS-Firewallregeln verwalten."
+
+#: screens/_server_page_actions.py
+msgid "Reinstall OS"
+msgstr "OS neu installieren"
+
+#: screens/_server_page_actions.py
+msgid "Reinstall this OVH server with a new OS image."
+msgstr "Diesen OVH-Server mit einem neuen Betriebssystem-Image neu installieren."
+
+#: screens/_server_page_actions.py
+msgid "All keys"
+msgstr "Alle Tasten"
+
+#: screens/_server_page_actions.py
+msgid "Monitoring is already updating"
+msgstr "Die Überwachung wird bereits aktualisiert"
+
+#: screens/_server_page_facts.py screens/settings/panels/ip_ban.py
+msgid "N/A"
+msgstr "k. A."
+
+#: screens/_server_page_facts.py
+msgid "UNKNOWN"
+msgstr "UNBEKANNT"
+
+#: screens/_server_page_facts.py
+msgctxt "server kind"
+msgid "custom"
+msgstr "eigener"
+
+#: screens/_server_page_facts.py widgets/fleet_fields.py
+msgid "Private IP"
+msgstr "Private IP"
+
+#: screens/_server_page_facts.py screens/custom_servers.py
+msgid "Host"
+msgstr "Host"
+
+#: screens/_server_page_facts.py screens/custom_servers.py
+#: screens/ovh_firewall.py widgets/fleet_fields.py
+msgid "Port"
+msgstr "Port"
+
+#: screens/_server_page_facts.py widgets/fleet_fields.py
+msgid "Team login"
+msgstr "Team-Anmeldung"
+
+#: screens/_server_page_facts.py utils/memory_panel.py
+msgid "OS"
+msgstr "OS"
+
+#: screens/_server_page_facts.py screens/hetzner_create.py
+#: screens/ovh_resize.py utils/live_stats_panel.py
+msgid "RAM"
+msgstr "RAM"
+
+#: screens/_server_page_facts.py screens/hetzner_create.py
+#: screens/hetzner_images.py screens/hetzner_volume_dialogs.py
+#: screens/object_storage.py
+#, python-brace-format
+msgid "{size} GB"
+msgstr "{size} GB"
+
+#: screens/_server_page_facts.py screens/ovh_dns.py
+#: screens/ovh_ip_management.py
+msgid "Reverse DNS"
+msgstr "Reverse DNS"
+
+#: screens/_server_page_facts.py screens/custom_servers.py
+#: widgets/fleet_fields.py
+msgid "Group"
+msgstr "Gruppe"
+
+#: screens/_server_page_facts.py screens/bw_item_picker.py
+#: screens/custom_servers.py widgets/fleet_fields.py
+msgid "Username"
+msgstr "Benutzername"
+
+#: screens/_server_page_facts.py screens/key_management.py
+msgid "Instance ID"
+msgstr "Instanz-ID"
+
+#: screens/_server_page_facts.py screens/hetzner_disposable_cleanup.py
+#: screens/hetzner_dns.py screens/hetzner_firewalls.py
+#: screens/hetzner_floating_ips.py screens/hetzner_images.py
+#: screens/hetzner_load_balancers.py screens/hetzner_networks.py
+#: screens/hetzner_storage_boxes.py screens/hetzner_volumes.py
+#: screens/secrets.py widgets/fleet_fields.py
+msgid "Project"
+msgstr "Projekt"
+
+#: screens/_server_page_facts.py screens/ovh_dns.py screens/team_management.py
+#: widgets/fleet_fields.py
+msgid "Hostname"
+msgstr "Hostname"
+
+#: screens/_server_page_facts.py
+msgid "SSH credential:"
+msgstr "SSH-Zugangsdaten:"
+
+#: screens/_server_page_facts.py screens/agent_activity.py screens/ovh_dns.py
+msgid "Target"
+msgstr "Ziel"
+
+#: screens/_server_page_facts.py
+msgid "Direct connection"
+msgstr "Direkte Verbindung"
+
+#: screens/_server_page_facts.py
+#, python-brace-format
+msgid "[dim]via[/dim] {bastion}"
+msgstr "[dim]über[/dim] {bastion}"
+
+#: screens/_server_page_facts.py
+msgid "N/A (shared by the team)"
+msgstr "k. A. (vom Team freigegeben)"
+
+#: screens/_server_page_facts.py
+msgid "N/A (custom server)"
+msgstr "k. A. (eigener Server)"
+
+#: screens/_server_page_facts.py
+msgid "Identity"
+msgstr "Identität"
+
+#: screens/_server_page_facts.py
+msgid "Network · SSH"
+msgstr "Netzwerk · SSH"
 
 #: screens/_ssh_key_sources.py
 msgid "Use public key"
@@ -5749,10 +6159,6 @@ msgctxt "table column: transport used"
 msgid "Via"
 msgstr "Über"
 
-#: screens/agent_activity.py screens/ovh_dns.py screens/server_actions.py
-msgid "Target"
-msgstr "Ziel"
-
 #: screens/agent_activity.py
 msgid "Command / tool"
 msgstr "Befehl / Tool"
@@ -5966,41 +6372,6 @@ msgstr "Cloud-API"
 msgctxt "short command type"
 msgid "local"
 msgstr "lokal"
-
-#: screens/agent_activity.py screens/ai_analysis.py
-#: screens/ai_conversations_screen.py screens/aws_create.py
-#: screens/aws_manager.py screens/backup_restore.py screens/bug_report.py
-#: screens/bw_vault_manager.py screens/ca.py screens/cloudtrail_browser.py
-#: screens/cloudwatch_browser.py screens/connectors/details.py
-#: screens/connectors/page.py screens/connectors/progress.py screens/console.py
-#: screens/custom_servers.py screens/db_coverage_view.py
-#: screens/db_credential_scan.py screens/db_fleet_scan.py
-#: screens/db_scan_roots.py screens/files.py screens/findings.py
-#: screens/fleet_memory.py screens/help.py screens/hetzner_create.py
-#: screens/hetzner_disposable_cleanup.py screens/hetzner_dns.py
-#: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
-#: screens/hetzner_image_dialogs.py screens/hetzner_images.py
-#: screens/hetzner_load_balancers.py screens/hetzner_manager.py
-#: screens/hetzner_network_dialogs.py screens/hetzner_networks.py
-#: screens/hetzner_placement_groups.py screens/hetzner_robot.py
-#: screens/hetzner_setup.py screens/hetzner_ssh_keys.py
-#: screens/hetzner_storage_boxes.py screens/hetzner_volume_dialogs.py
-#: screens/hetzner_volumes.py screens/ip_ban.py screens/key_management.py
-#: screens/log_picker.py screens/login.py screens/memory.py
-#: screens/memory_authored.py screens/memory_drift.py screens/memory_export.py
-#: screens/memory_summary.py screens/memory_sync_setup.py
-#: screens/object_storage.py screens/ovh_billing.py screens/ovh_cloud_create.py
-#: screens/ovh_dns.py screens/ovh_firewall.py screens/ovh_ip_management.py
-#: screens/ovh_manager.py screens/ovh_reinstall.py screens/ovh_resize.py
-#: screens/ovh_setup.py screens/ovh_snapshots.py screens/ovh_ssh_keys.py
-#: screens/ovh_storage.py screens/scan_results.py screens/secrets.py
-#: screens/secrets_list.py screens/secrets_setup.py screens/server_actions.py
-#: screens/settings/shell.py screens/snapshot_manager.py
-#: screens/team_management.py screens/vault.py screens/vault_auto_bind.py
-#: screens/vault_start_over.py screens/vault_upgrade.py
-#: widgets/relay_indicator.py
-msgid "Back"
-msgstr "Zurück"
 
 #: screens/agent_activity.py screens/ai_analysis.py
 msgid "Clear"
@@ -6260,10 +6631,6 @@ msgstr "Analysieren"
 msgctxt "verb"
 msgid "Copy"
 msgstr "Kopieren"
-
-#: screens/ai_analysis.py screens/server_actions.py
-msgid "AI log analysis"
-msgstr "KI-Log-Analyse"
 
 #: screens/ai_analysis.py
 msgid "[bold $text-accent]AI log analysis[/bold $text-accent]"
@@ -7952,11 +8319,6 @@ msgstr "Die Bitwarden-SSH-Schlüsselauswahl ist in den Tarifen Solo und Teams ve
 msgid "[dim][b]u[/b] Pricing   ·   [b]o[/b] Docs[/dim]"
 msgstr "[dim][b]u[/b] Preise   ·   [b]o[/b] Doku[/dim]"
 
-#: screens/bw_item_picker.py screens/custom_servers.py
-#: screens/server_actions.py widgets/fleet_fields.py
-msgid "Username"
-msgstr "Benutzername"
-
 #: screens/bw_item_picker.py
 msgid "Search vault items…"
 msgstr "Tresoreinträge suchen…"
@@ -9556,10 +9918,6 @@ msgstr "Filter: erlaubt"
 #: screens/cloudwatch_browser.py
 msgid "Filter: blocked"
 msgstr "Filter: blockiert"
-
-#: screens/cloudwatch_browser.py screens/ip_ban.py screens/server_actions.py
-msgid "Ban IP"
-msgstr "IP sperren"
 
 #: screens/cloudwatch_browser.py
 msgid "Filter IPs"
@@ -11581,22 +11939,9 @@ msgstr "[bold]Umbenennen des Servers bestätigen[/bold]"
 msgid "Add"
 msgstr "Hinzufügen"
 
-#: screens/custom_servers.py screens/log_picker.py screens/ovh_dns.py
-#: screens/server_actions.py screens/settings/accounts.py
-#: screens/settings/aws_accounts.py screens/settings/connector_accounts.py
-#: screens/settings/gcp_accounts.py screens/settings/panels/bw_ssh.py
-#: screens/settings/panels/connections.py screens/settings/panels/ip_ban.py
-#: screens/text_editor_modal.py
-msgid "Edit"
-msgstr "Bearbeiten"
-
 #: screens/custom_servers.py screens/team_management.py
 msgid "Bind vault key"
 msgstr "Tresorschlüssel zuordnen"
-
-#: screens/custom_servers.py screens/server_actions.py
-msgid "Share with team"
-msgstr "Für Team freigeben"
 
 #: screens/custom_servers.py
 msgid "Your SSH hosts, available alongside cloud servers in Instances."
@@ -11652,10 +11997,6 @@ msgstr "Organisation"
 msgid "Hosting provider"
 msgstr "Hosting-Anbieter"
 
-#: screens/custom_servers.py screens/server_actions.py widgets/fleet_fields.py
-msgid "Group"
-msgstr "Gruppe"
-
 #: screens/custom_servers.py
 msgid "Advanced SSH"
 msgstr "Erweitertes SSH"
@@ -11672,15 +12013,6 @@ msgstr "Werden an ssh -o übergeben. Beispiel: HostKeyAlgorithms=+ssh-rsa für �
 #, python-brace-format
 msgid "{path} (insecure permissions: expected 0600)"
 msgstr "{path} (unsichere Berechtigungen: 0600 erwartet)"
-
-#: screens/custom_servers.py screens/server_actions.py
-msgid "Host"
-msgstr "Host"
-
-#: screens/custom_servers.py screens/ovh_firewall.py screens/server_actions.py
-#: widgets/fleet_fields.py
-msgid "Port"
-msgstr "Port"
 
 #: screens/custom_servers.py widgets/fleet_fields.py
 msgctxt "table column: SSH key"
@@ -12991,10 +13323,6 @@ msgstr "Relay neu verbinden"
 msgid "Relay settings"
 msgstr "Relay-Einstellungen"
 
-#: screens/findings.py screens/server_actions.py widgets/sidebar.py
-msgid "Findings"
-msgstr "Befunde"
-
 #: screens/findings.py
 msgid "Monitoring findings"
 msgstr "Befunde der Überwachung"
@@ -13676,11 +14004,6 @@ msgstr "Ansicht aktualisieren"
 msgid "Scan all"
 msgstr "Alle scannen"
 
-#: screens/fleet_memory.py screens/memory_share.py screens/server_actions.py
-#: screens/team_management.py screens/team_share_confirm.py
-msgid "Share"
-msgstr "Freigeben"
-
 #: screens/fleet_memory.py
 msgid "Mark all"
 msgstr "Alle markieren"
@@ -13701,10 +14024,6 @@ msgstr "Nur unquittierte"
 #: screens/fleet_memory.py screens/memory_drift.py
 msgid "Diff"
 msgstr "Diff"
-
-#: screens/fleet_memory.py screens/memory_drift.py screens/server_actions.py
-msgid "Open memory"
-msgstr "Memory öffnen"
 
 #: screens/fleet_memory.py screens/memory.py screens/memory_export.py
 msgid "Export"
@@ -14837,11 +15156,6 @@ msgstr "Placement-Gruppen konnten nicht geladen werden. Sie können trotzdem ein
 msgid "No placement groups in this project."
 msgstr "Keine Placement-Gruppen in diesem Projekt."
 
-#: screens/hetzner_create.py screens/ovh_resize.py screens/server_actions.py
-#: utils/live_stats_panel.py
-msgid "RAM"
-msgstr "RAM"
-
 #: screens/hetzner_create.py screens/ovh_resize.py utils/live_stats_panel.py
 #: utils/memory_panel.py
 msgid "Disk"
@@ -14862,13 +15176,6 @@ msgstr "Land"
 #: screens/hetzner_create.py
 msgid "No compatible server types for this image."
 msgstr "Keine kompatiblen Servertypen für dieses Image."
-
-#: screens/hetzner_create.py screens/hetzner_images.py
-#: screens/hetzner_volume_dialogs.py screens/object_storage.py
-#: screens/server_actions.py
-#, python-brace-format
-msgid "{size} GB"
-msgstr "{size} GB"
 
 #: screens/hetzner_create.py
 #, python-brace-format
@@ -15211,15 +15518,6 @@ msgstr "Plan öffnen"
 #: screens/hetzner_disposable_cleanup.py
 msgid "Hetzner disposable cleanup"
 msgstr "Bereinigung von Hetzner-Wegwerf-Servern"
-
-#: screens/hetzner_disposable_cleanup.py screens/hetzner_dns.py
-#: screens/hetzner_firewalls.py screens/hetzner_floating_ips.py
-#: screens/hetzner_images.py screens/hetzner_load_balancers.py
-#: screens/hetzner_networks.py screens/hetzner_storage_boxes.py
-#: screens/hetzner_volumes.py screens/secrets.py screens/server_actions.py
-#: widgets/fleet_fields.py
-msgid "Project"
-msgstr "Projekt"
 
 #: screens/hetzner_disposable_cleanup.py
 msgid "Preview cleanup"
@@ -18476,11 +18774,6 @@ msgstr "Hetzner Storage Boxes"
 msgid "New box"
 msgstr "Neue Box"
 
-#: screens/hetzner_storage_boxes.py screens/ovh_snapshots.py
-#: screens/server_actions.py
-msgid "Snapshots"
-msgstr "Snapshots"
-
 #: screens/hetzner_storage_boxes.py
 msgctxt "short button label"
 msgid "Snaps"
@@ -19758,10 +20051,6 @@ msgstr "Für eine bestimmte Instanz-ID einen anderen Schlüssel verwenden."
 #: screens/key_management.py
 msgid "Pick a server to fill ID (optional)…"
 msgstr "Server wählen, um die ID einzutragen (optional)…"
-
-#: screens/key_management.py screens/server_actions.py
-msgid "Instance ID"
-msgstr "Instanz-ID"
 
 #: screens/key_management.py
 msgid "Select a mapping row, then remove its override."
@@ -22957,10 +23246,6 @@ msgstr "Memory-Zusammenfassung"
 msgid "Source and provenance"
 msgstr "Quelle und Herkunft"
 
-#: screens/memory_summary.py screens/server_actions.py
-msgid "Summary"
-msgstr "Zusammenfassung"
-
 #: screens/memory_summary.py
 msgid "Consent"
 msgstr "Einwilligen"
@@ -24371,10 +24656,6 @@ msgstr "{address} oder Hostname"
 msgid "Save record"
 msgstr "Eintrag speichern"
 
-#: screens/ovh_dns.py screens/ovh_ip_management.py screens/server_actions.py
-msgid "Reverse DNS"
-msgstr "Reverse DNS"
-
 #: screens/ovh_dns.py
 msgid "PTR records for all IPs on this account"
 msgstr "PTR-Einträge für alle IPs dieses Kontos"
@@ -24398,11 +24679,6 @@ msgstr "Subdomain"
 #: screens/ovh_dns.py
 msgid "IP address"
 msgstr "IP-Adresse"
-
-#: screens/ovh_dns.py screens/server_actions.py screens/team_management.py
-#: widgets/fleet_fields.py
-msgid "Hostname"
-msgstr "Hostname"
 
 #: screens/ovh_dns.py
 msgid "IP block"
@@ -24631,10 +24907,6 @@ msgstr "Regel löschen"
 #: screens/ovh_firewall.py screens/settings/panels/connections.py
 msgid "Save rule"
 msgstr "Regel speichern"
-
-#: screens/ovh_firewall.py screens/server_actions.py
-msgid "Firewall"
-msgstr "Firewall"
 
 #: screens/ovh_firewall.py
 #, python-brace-format
@@ -26406,10 +26678,6 @@ msgstr "Alle laufenden Server scannen"
 msgid "Run scan"
 msgstr "Scan starten"
 
-#: screens/scan_results.py screens/server_actions.py
-msgid "Keyword scan"
-msgstr "Stichwort-Scan"
-
 #: screens/scan_results.py
 #, python-brace-format
 msgid ""
@@ -27143,115 +27411,6 @@ msgid "Could not record this server's host key: the connection worked, but no ho
 msgstr "Der Host-Schlüssel dieses Servers konnte nicht erfasst werden: Die Verbindung hat funktioniert, aber es wurde kein Host-Schlüssel dafür erfasst. Verbinden Sie sich einmal per SSH und prüfen Sie den Fingerabdruck, oder fügen Sie unten überprüfte Host-Schlüssel ein."
 
 #: screens/server_actions.py
-msgid "Monitoring is already updating"
-msgstr "Die Überwachung wird bereits aktualisiert"
-
-#: screens/server_actions.py
-msgid "Browse this computer and the server side by side, and copy files between them."
-msgstr "Diesen Computer und den Server nebeneinander durchsuchen und Dateien zwischen beiden kopieren."
-
-#: screens/server_actions.py
-msgid "Run commands and follow logs on this server."
-msgstr "Befehle ausführen und Logs auf diesem Server verfolgen."
-
-#: screens/server_actions.py
-msgid "Open a full SSH session in a new terminal window."
-msgstr "Eine vollständige SSH-Sitzung in einem neuen Terminalfenster öffnen."
-
-#: screens/server_actions.py
-msgid "Build / view the AI-queryable fact cache, notes and agent findings for this server."
-msgstr "Den von der KI abfragbaren Fakten-Cache, Notizen und Agenten-Erkenntnisse für diesen Server erstellen / ansehen."
-
-#: screens/server_actions.py
-msgid "Open this server's findings inbox: proactive monitoring findings and their triage."
-msgstr "Den Befund-Eingang dieses Servers öffnen: Befunde der proaktiven Überwachung und deren Sichtung."
-
-#: screens/server_actions.py
-#, python-brace-format
-msgid "Follow a log file in Console ({command})."
-msgstr "Eine Log-Datei in der Konsole verfolgen ({command})."
-
-#: screens/server_actions.py
-msgid "View keyword scan results collected from this server."
-msgstr "Von diesem Server gesammelte Ergebnisse der Stichwort-Scans ansehen."
-
-#: screens/server_actions.py
-msgid "Scan this server for DB credentials and store them in your secret vault."
-msgstr "Diesen Server nach DB-Zugangsdaten scannen und sie in Ihrem Geheimnis-Tresor speichern."
-
-#: screens/server_actions.py
-msgid "Analyze log text with AI (OpenAI, Anthropic, or Ollama)."
-msgstr "Log-Text mit KI analysieren (OpenAI, Anthropic oder Ollama)."
-
-#: screens/server_actions.py
-msgid "Ban or unban an offending IP address via WAF, security group, or NACL."
-msgstr "Eine angreifende IP-Adresse über WAF, Sicherheitsgruppe oder NACL sperren oder entsperren."
-
-#: screens/server_actions.py
-msgid "Choose, edit, or remove the Bitwarden SSH key for this server."
-msgstr "Den Bitwarden-SSH-Schlüssel für diesen Server auswählen, bearbeiten oder entfernen."
-
-#: screens/server_actions.py
-msgid "Bind a verified native-vault SSH key to this server."
-msgstr "Diesem Server einen überprüften SSH-Schlüssel aus dem Servonaut-Tresor zuordnen."
-
-#: screens/server_actions.py
-msgid "Set or inspect the local SSH key file mapped to this server."
-msgstr "Die diesem Server zugeordnete lokale SSH-Schlüsseldatei festlegen oder ansehen."
-
-#: screens/server_actions.py
-msgid "Edit this custom server's host, port, username, SSH key, or options."
-msgstr "Host, Port, Benutzername, SSH-Schlüssel oder Optionen dieses eigenen Servers bearbeiten."
-
-#: screens/server_actions.py
-msgid "Run a local SSH probe and report the result."
-msgstr "Eine lokale SSH-Prüfung ausführen und das Ergebnis melden."
-
-#: screens/server_actions.py
-msgid "Reinstall this OVH server with a new OS image."
-msgstr "Diesen OVH-Server mit einem neuen Betriebssystem-Image neu installieren."
-
-#: screens/server_actions.py
-msgid "Change the VPS model or Cloud flavor."
-msgstr "VPS-Modell oder Cloud-Flavor ändern."
-
-#: screens/server_actions.py
-msgid "Create, restore, or delete snapshots."
-msgstr "Snapshots erstellen, wiederherstellen oder löschen."
-
-#: screens/server_actions.py
-msgid "Create a billed snapshot of this server's disk."
-msgstr "Einen kostenpflichtigen Snapshot des Datenträgers dieses Servers erstellen."
-
-#: screens/server_actions.py
-msgid "Manage VPS firewall rules."
-msgstr "VPS-Firewallregeln verwalten."
-
-#: screens/server_actions.py
-msgid "Return to the instance list."
-msgstr "Zur Instanzliste zurückkehren."
-
-#: screens/server_actions.py
-msgid "Start or stop live CPU, memory and disk polling over SSH."
-msgstr "Laufende Abfrage von CPU, RAM und Datenträger per SSH starten oder stoppen."
-
-#: screens/server_actions.py
-msgid "Take one CPU, memory, disk and uptime sample over SSH, without starting the poll."
-msgstr "Einmal CPU, RAM, Datenträger und Laufzeit per SSH abfragen, ohne die laufende Abfrage zu starten."
-
-#: screens/server_actions.py
-msgid "Copy this server's instance ID to the clipboard."
-msgstr "Die Instanz-ID dieses Servers in die Zwischenablage kopieren."
-
-#: screens/server_actions.py
-msgid "Copy the identity and connection details shown here."
-msgstr "Die hier angezeigten Identitäts- und Verbindungsdaten kopieren."
-
-#: screens/server_actions.py
-msgid "Share this server with one of your teams."
-msgstr "Diesen Server für eines Ihrer Teams freigeben."
-
-#: screens/server_actions.py
 msgid "Copied the instance ID to the clipboard."
 msgstr "Instanz-ID in die Zwischenablage kopiert."
 
@@ -27602,94 +27761,9 @@ msgid "Choose the team where you are an owner or admin."
 msgstr "Wählen Sie ein Team, in dem Sie Inhaber oder Admin sind."
 
 #: screens/server_actions.py
-msgid "AI analysis"
-msgstr "KI-Analyse"
-
-#: screens/server_actions.py
-msgid "Bitwarden key"
-msgstr "Bitwarden-Schlüssel"
-
-#: screens/server_actions.py
-msgid "Edit server"
-msgstr "Server bearbeiten"
-
-#: screens/server_actions.py
-msgid "Scan DB"
-msgstr "DB scannen"
-
-#: screens/server_actions.py
-msgid "Monitoring"
-msgstr "Überwachung"
-
-#: screens/server_actions.py
-msgid "Refresh stats"
-msgstr "Werte aktualisieren"
-
-#: screens/server_actions.py
-msgid "Verify SSH"
-msgstr "SSH überprüfen"
-
-#: screens/server_actions.py
-msgid "All keys"
-msgstr "Alle Tasten"
-
-#: screens/server_actions.py
-msgid "Reinstall OS"
-msgstr "OS neu installieren"
-
-#: screens/server_actions.py
-msgid "Local key"
-msgstr "Lokaler Schlüssel"
-
-#: screens/server_actions.py
-msgid "Copy ID"
-msgstr "ID kopieren"
-
-#: screens/server_actions.py
-msgid "Copy summary"
-msgstr "Übersicht kopieren"
-
-#: screens/server_actions.py
-msgid "Resize / upgrade"
-msgstr "Größe ändern / Upgrade"
-
-#: screens/server_actions.py
 #, python-brace-format
 msgid "Server actions · {server}"
 msgstr "Serveraktionen · {server}"
-
-#: screens/server_actions.py
-msgid "← Fleet"
-msgstr "← Flotte"
-
-#: screens/server_actions.py
-msgid "Copy instance ID"
-msgstr "Instanz-ID kopieren"
-
-#: screens/server_actions.py
-msgid "Edit server…"
-msgstr "Server bearbeiten…"
-
-#: screens/server_actions.py
-msgid "Use vault key"
-msgstr "Tresorschlüssel verwenden"
-
-#: screens/server_actions.py
-msgid "BW key"
-msgstr "Bitwarden"
-
-#: screens/server_actions.py
-msgid "Local key…"
-msgstr "Lokaler Schlüssel…"
-
-#: screens/server_actions.py
-msgctxt "short button label"
-msgid "Local"
-msgstr "Lokal"
-
-#: screens/server_actions.py
-msgid "Start monitoring"
-msgstr "Überwachung starten"
 
 #: screens/server_actions.py
 msgid ""
@@ -27704,65 +27778,6 @@ msgstr ""
 #: screens/server_actions.py
 msgid "[bold]Diagnostics & security[/bold]"
 msgstr "[bold]Diagnose & Sicherheit[/bold]"
-
-#: screens/server_actions.py screens/settings/panels/scan.py
-#: screens/settings/registry.py
-msgid "Scan"
-msgstr "Scannen"
-
-#: screens/server_actions.py screens/settings/panels/appearance.py
-msgid "Ban IP…"
-msgstr "IP sperren…"
-
-#: screens/server_actions.py screens/settings/panels/ip_ban.py
-msgid "N/A"
-msgstr "k. A."
-
-#: screens/server_actions.py
-msgid "N/A (shared by the team)"
-msgstr "k. A. (vom Team freigegeben)"
-
-#: screens/server_actions.py widgets/fleet_fields.py
-msgid "Team login"
-msgstr "Team-Anmeldung"
-
-#: screens/server_actions.py
-msgid "UNKNOWN"
-msgstr "UNBEKANNT"
-
-#: screens/server_actions.py utils/memory_panel.py
-msgid "OS"
-msgstr "OS"
-
-#: screens/server_actions.py widgets/fleet_fields.py
-msgid "Private IP"
-msgstr "Private IP"
-
-#: screens/server_actions.py
-msgctxt "server kind"
-msgid "custom"
-msgstr "eigener"
-
-#: screens/server_actions.py
-msgid "N/A (custom server)"
-msgstr "k. A. (eigener Server)"
-
-#: screens/server_actions.py
-msgid "Direct connection"
-msgstr "Direkte Verbindung"
-
-#: screens/server_actions.py
-#, python-brace-format
-msgid "[dim]via[/dim] {bastion}"
-msgstr "[dim]über[/dim] {bastion}"
-
-#: screens/server_actions.py
-msgid "Identity"
-msgstr "Identität"
-
-#: screens/server_actions.py
-msgid "Network · SSH"
-msgstr "Netzwerk · SSH"
 
 #: screens/server_actions.py
 #, python-brace-format
@@ -27781,10 +27796,6 @@ msgstr "Ihr Schlüssel"
 #, python-brace-format
 msgid "{credential}; {scope} (Servonaut Vault)"
 msgstr "{credential}; {scope} (Servonaut-Tresor)"
-
-#: screens/server_actions.py
-msgid "SSH credential:"
-msgstr "SSH-Zugangsdaten:"
 
 #: screens/server_actions.py
 msgid ""
