@@ -205,10 +205,23 @@ def _entries(*ports: int) -> list:
     return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port)) for port in ports]
 
 
+@contextlib.contextmanager
+def _refusing_port() -> Iterator[int]:
+    """A port that every system refuses, and that nobody else can take meanwhile.
+
+    It is the client's end of a connection. A port that is only bound does not
+    do: macOS drops what is sent to it and the caller waits.
+    """
+    with (
+        socket.create_server(("127.0.0.1", 0)) as listener,
+        socket.create_connection(listener.getsockname()) as client,
+    ):
+        yield client.getsockname()[1]
+
+
 def test_a_refused_connection_says_so_in_the_words_of_the_system(monkeypatch):
-    with socket.socket() as unused:  # bound and not listening: every system refuses it
-        unused.bind(("127.0.0.1", 0))
-        monkeypatch.setattr(stepped_http, "_addresses", lambda *_: _entries(unused.getsockname()[1]))
+    with _refusing_port() as port:
+        monkeypatch.setattr(stepped_http, "_addresses", lambda *_: _entries(port))
         with pytest.raises(ConnectionRefusedError) as refused:
             stepped_http._connect(transfer.DeadlineWatch(_FAR), ("example.test", 443))
     assert "unknown error" not in str(refused.value).lower()

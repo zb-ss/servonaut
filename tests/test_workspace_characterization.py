@@ -53,7 +53,7 @@ class _WorkspaceApp(ServonautApp):
 
 async def _open_chat(app: _WorkspaceApp, pilot: Pilot, key: str) -> ChatPanel:
     await pilot.press(key)
-    await wait_until(lambda: bool(app.screen.query(ChatPanel)))
+    await wait_until(lambda: bool(app.screen.query("#chat-input")))
     panel = app.screen.query_one(ChatPanel)
     editor = panel.query_one("#chat-input", TextArea)
     await wait_until(lambda: app.focused is editor)

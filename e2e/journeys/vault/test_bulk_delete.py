@@ -48,7 +48,7 @@ async def test_bulk_delete_cancels_then_deletes_unused_keys_and_keeps_exposed_ke
         screen.query_one("#vault_items", Button).press()
         await wait_for_async(lambda: screen._table_mode == "items" and len(screen._items) == 3, desc="three keys loaded")
         screen.query_one("#vault_delete_keys", Button).press()
-        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal)
+        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen.is_mounted
                              and bool(app.screen.query("#bulk_action_list"))
                              and app.screen.query_one("#bulk_action_list", SelectionList).option_count == 3,
                              desc="bulk picker ready")
@@ -58,7 +58,7 @@ async def test_bulk_delete_cancels_then_deletes_unused_keys_and_keeps_exposed_ke
         assert fake_cloud.requests(method="DELETE") == []
 
         screen.query_one("#vault_delete_keys", Button).press()
-        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal)
+        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen.is_mounted
                              and bool(app.screen.query("#bulk_action_list"))
                              and app.screen.query_one("#bulk_action_list", SelectionList).option_count == 3,
                              desc="picker reopened")
@@ -66,7 +66,7 @@ async def test_bulk_delete_cancels_then_deletes_unused_keys_and_keeps_exposed_ke
         modal.query_one("#bulk_action_list", SelectionList).select_all()
         await wait_for_async(lambda: not modal.query_one("#bulk_action_submit", Button).disabled, desc="keys selected")
         modal.query_one("#bulk_action_submit", Button).press()
-        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen is not modal
+        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen.is_mounted and app.screen is not modal
                              and bool(app.screen.query("#bulk_action_confirm_input")), desc="saved assignments reviewed")
         modal = app.screen
         modal.query_one("#bulk_action_confirm_input", Input).value = "DELETE"
@@ -108,7 +108,7 @@ async def test_bulk_delete_keeps_a_selection_the_filter_hides_and_deletes_it(
         await wait_for_async(lambda: screen._table_mode == "items" and len(screen._items) == 3, desc="three keys loaded")
         screen.query_one("#vault_delete_keys", Button).press()
         modal = await wait_for_async(
-            lambda: app.screen if isinstance(app.screen, BulkActionModal)
+            lambda: app.screen if isinstance(app.screen, BulkActionModal) and app.screen.is_mounted
             and bool(app.screen.query("#bulk_action_list"))
             and app.screen.query_one("#bulk_action_list", SelectionList).option_count == 3 else None,
             desc="bulk picker ready",
@@ -131,7 +131,7 @@ async def test_bulk_delete_keeps_a_selection_the_filter_hides_and_deletes_it(
         submit = modal.query_one("#bulk_action_submit", Button)
         await wait_for_async(lambda: not submit.disabled, desc="review armed")
         submit.press()
-        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen is not modal
+        await wait_for_async(lambda: isinstance(app.screen, BulkActionModal) and app.screen.is_mounted and app.screen is not modal
                              and bool(app.screen.query("#bulk_action_confirm_input")), desc="deletion reviewed")
         review = app.screen
         review.query_one("#bulk_action_confirm_input", Input).value = "DELETE"
